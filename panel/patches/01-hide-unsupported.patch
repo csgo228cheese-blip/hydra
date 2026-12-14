@@ -1,0 +1,867 @@
+diff --git a/resources/scripts/components/server/network/AllocationRow.tsx b/resources/scripts/components/server/network/AllocationRow.tsx
+index e68bc33..8d7195a 100644
+--- a/resources/scripts/components/server/network/AllocationRow.tsx
++++ b/resources/scripts/components/server/network/AllocationRow.tsx
+@@ -1,23 +1,12 @@
+-import React, { memo, useCallback, useState } from 'react';
++import React, { memo } from 'react';
+ import isEqual from 'react-fast-compare';
+ import tw from 'twin.macro';
+ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+ import { faNetworkWired } from '@fortawesome/free-solid-svg-icons';
+-import InputSpinner from '@/components/elements/InputSpinner';
+-import { Textarea } from '@/components/elements/Input';
+-import Can from '@/components/elements/Can';
+-import { Button } from '@/components/elements/button/index';
+ import GreyRowBox from '@/components/elements/GreyRowBox';
+ import { Allocation } from '@/api/server/getServer';
+ import styled from 'styled-components/macro';
+-import { debounce } from 'debounce';
+-import setServerAllocationNotes from '@/api/server/network/setServerAllocationNotes';
+-import { useFlashKey } from '@/plugins/useFlash';
+-import { ServerContext } from '@/state/server';
+ import CopyOnClick from '@/components/elements/CopyOnClick';
+-import DeleteAllocationButton from '@/components/server/network/DeleteAllocationButton';
+-import setPrimaryServerAllocation from '@/api/server/network/setPrimaryServerAllocation';
+-import getServerAllocations from '@/api/swr/getServerAllocations';
+ import { ip } from '@/lib/formatters';
+ import Code from '@/components/elements/Code';
+ 
+@@ -29,91 +18,44 @@ interface Props {
+     allocation: Allocation;
+ }
+ 
+-const AllocationRow = ({ allocation }: Props) => {
+-    const [loading, setLoading] = useState(false);
+-    const { clearFlashes, clearAndAddHttpError } = useFlashKey('server:network');
+-    const uuid = ServerContext.useStoreState((state) => state.server.data!.uuid);
+-    const { mutate } = getServerAllocations();
+-
+-    const onNotesChanged = useCallback((id: number, notes: string) => {
+-        mutate((data) => data?.map((a) => (a.id === id ? { ...a, notes } : a)), false);
+-    }, []);
+-
+-    const setAllocationNotes = debounce((notes: string) => {
+-        setLoading(true);
+-        clearFlashes();
+-
+-        setServerAllocationNotes(uuid, allocation.id, notes)
+-            .then(() => onNotesChanged(allocation.id, notes))
+-            .catch((error) => clearAndAddHttpError(error))
+-            .then(() => setLoading(false));
+-    }, 750);
+-
+-    const setPrimaryAllocation = () => {
+-        clearFlashes();
+-        mutate((data) => data?.map((a) => ({ ...a, isDefault: a.id === allocation.id })), false);
+-
+-        setPrimaryServerAllocation(uuid, allocation.id).catch((error) => {
+-            clearAndAddHttpError(error);
+-            mutate();
+-        });
+-    };
+-
+-    return (
+-        <GreyRowBox $hoverable={false} className={'flex-wrap md:flex-nowrap mt-2'}>
+-            <div className={'flex items-center w-full md:w-auto'}>
+-                <div className={'pl-4 pr-6 text-neutral-400'}>
+-                    <FontAwesomeIcon icon={faNetworkWired} />
+-                </div>
+-                <div className={'mr-4 flex-1 md:w-40'}>
+-                    {allocation.alias ? (
+-                        <CopyOnClick text={allocation.alias}>
+-                            <Code dark className={'w-40 truncate'}>
+-                                {allocation.alias}
+-                            </Code>
+-                        </CopyOnClick>
+-                    ) : (
+-                        <CopyOnClick text={ip(allocation.ip)}>
+-                            <Code dark>{ip(allocation.ip)}</Code>
+-                        </CopyOnClick>
+-                    )}
+-                    <Label>{allocation.alias ? 'Hostname' : 'IP Address'}</Label>
+-                </div>
+-                <div className={'w-16 md:w-24 overflow-hidden'}>
+-                    <Code dark>{allocation.port}</Code>
+-                    <Label>Port</Label>
+-                </div>
++/**
++ * Allocations are declared by the node operator in hydra-config.json and reported back by
++ * the daemon, so this row is read-only: the address, port and whether it is the primary.
++ */
++const AllocationRow = ({ allocation }: Props) => (
++    <GreyRowBox $hoverable={false} className={'flex-wrap md:flex-nowrap mt-2'}>
++        <div className={'flex items-center w-full md:w-auto'}>
++            <div className={'pl-4 pr-6 text-neutral-400'}>
++                <FontAwesomeIcon icon={faNetworkWired} />
+             </div>
+-            <div className={'mt-4 w-full md:mt-0 md:flex-1 md:w-auto'}>
+-                <InputSpinner visible={loading}>
+-                    <Textarea
+-                        className={'bg-neutral-800 hover:border-neutral-600 border-transparent'}
+-                        placeholder={'Notes'}
+-                        defaultValue={allocation.notes || undefined}
+-                        onChange={(e) => setAllocationNotes(e.currentTarget.value)}
+-                    />
+-                </InputSpinner>
+-            </div>
+-            <div className={'flex justify-end space-x-4 mt-4 w-full md:mt-0 md:w-48'}>
+-                {allocation.isDefault ? (
+-                    <Button size={Button.Sizes.Small} className={'!text-gray-50 !bg-blue-600'} disabled>
+-                        Primary
+-                    </Button>
++            <div className={'mr-4 flex-1 md:w-40'}>
++                {allocation.alias ? (
++                    <CopyOnClick text={allocation.alias}>
++                        <Code dark className={'w-40 truncate'}>
++                            {allocation.alias}
++                        </Code>
++                    </CopyOnClick>
+                 ) : (
+-                    <>
+-                        <Can action={'allocation.delete'}>
+-                            <DeleteAllocationButton allocation={allocation.id} />
+-                        </Can>
+-                        <Can action={'allocation.update'}>
+-                            <Button.Text size={Button.Sizes.Small} onClick={setPrimaryAllocation}>
+-                                Make Primary
+-                            </Button.Text>
+-                        </Can>
+-                    </>
++                    <CopyOnClick text={ip(allocation.ip)}>
++                        <Code dark>{ip(allocation.ip)}</Code>
++                    </CopyOnClick>
+                 )}
++                <Label>{allocation.alias ? 'Hostname' : 'IP Address'}</Label>
++            </div>
++            <div className={'w-16 md:w-24 overflow-hidden'}>
++                <Code dark>{allocation.port}</Code>
++                <Label>Port</Label>
+             </div>
+-        </GreyRowBox>
+-    );
+-};
++        </div>
++        <div className={'mt-4 w-full md:mt-0 md:flex-1 md:w-auto'}>
++            {allocation.notes && <p className={'text-sm text-neutral-300'}>{allocation.notes}</p>}
++        </div>
++        <div className={'flex justify-end space-x-4 mt-4 w-full md:mt-0 md:w-48'}>
++            {allocation.isDefault && (
++                <span className={'uppercase text-xs text-neutral-400 px-1 self-center'}>Primary</span>
++            )}
++        </div>
++    </GreyRowBox>
++);
+ 
+ export default memo(AllocationRow, isEqual);
+diff --git a/resources/scripts/components/server/network/NetworkContainer.tsx b/resources/scripts/components/server/network/NetworkContainer.tsx
+index 182beaa..f308404 100644
+--- a/resources/scripts/components/server/network/NetworkContainer.tsx
++++ b/resources/scripts/components/server/network/NetworkContainer.tsx
+@@ -1,26 +1,19 @@
+-import React, { useEffect, useState } from 'react';
++import React, { useEffect } from 'react';
+ import Spinner from '@/components/elements/Spinner';
+ import { useFlashKey } from '@/plugins/useFlash';
+ import ServerContentBlock from '@/components/elements/ServerContentBlock';
+ import { ServerContext } from '@/state/server';
+ import AllocationRow from '@/components/server/network/AllocationRow';
+-import Button from '@/components/elements/Button';
+-import createServerAllocation from '@/api/server/network/createServerAllocation';
+ import tw from 'twin.macro';
+-import Can from '@/components/elements/Can';
+-import SpinnerOverlay from '@/components/elements/SpinnerOverlay';
+ import getServerAllocations from '@/api/swr/getServerAllocations';
+ import isEqual from 'react-fast-compare';
+ import { useDeepCompareEffect } from '@/plugins/useDeepCompareEffect';
+ 
+ const NetworkContainer = () => {
+-    const [loading, setLoading] = useState(false);
+-    const uuid = ServerContext.useStoreState((state) => state.server.data!.uuid);
+-    const allocationLimit = ServerContext.useStoreState((state) => state.server.data!.featureLimits.allocations);
+     const allocations = ServerContext.useStoreState((state) => state.server.data!.allocations, isEqual);
+     const setServerFromState = ServerContext.useStoreActions((actions) => actions.server.setServerFromState);
+ 
+-    const { clearFlashes, clearAndAddHttpError } = useFlashKey('server:network');
++    const { clearAndAddHttpError } = useFlashKey('server:network');
+     const { data, error, mutate } = getServerAllocations();
+ 
+     useEffect(() => {
+@@ -37,44 +30,22 @@ const NetworkContainer = () => {
+         setServerFromState((state) => ({ ...state, allocations: data }));
+     }, [data]);
+ 
+-    const onCreateAllocation = () => {
+-        clearFlashes();
+-
+-        setLoading(true);
+-        createServerAllocation(uuid)
+-            .then((allocation) => {
+-                setServerFromState((s) => ({ ...s, allocations: s.allocations.concat(allocation) }));
+-                return mutate(data?.concat(allocation), false);
+-            })
+-            .catch((error) => clearAndAddHttpError(error))
+-            .then(() => setLoading(false));
+-    };
+-
+     return (
+         <ServerContentBlock showFlashKey={'server:network'} title={'Network'}>
+             {!data ? (
+                 <Spinner size={'large'} centered />
+             ) : (
+                 <>
++                    <div css={tw`bg-neutral-700 border border-neutral-800 rounded p-4 mb-6`}>
++                        <p css={tw`text-sm text-neutral-200`}>
++                            Ports are declared by the node operator and are read-only here. The public port this
++                            server listens on is the primary allocation shown below; any additional reachable port
++                            is declared in the node&apos;s <code>hydra-config.json</code>.
++                        </p>
++                    </div>
+                     {data.map((allocation) => (
+                         <AllocationRow key={`${allocation.ip}:${allocation.port}`} allocation={allocation} />
+                     ))}
+-                    {allocationLimit > 0 && (
+-                        <Can action={'allocation.create'}>
+-                            <SpinnerOverlay visible={loading} />
+-                            <div css={tw`mt-6 sm:flex items-center justify-end`}>
+-                                <p css={tw`text-sm text-neutral-300 mb-4 sm:mr-6 sm:mb-0`}>
+-                                    You are currently using {data.length} of {allocationLimit} allowed allocations for
+-                                    this server.
+-                                </p>
+-                                {allocationLimit > data.length && (
+-                                    <Button css={tw`w-full sm:w-auto`} color={'primary'} onClick={onCreateAllocation}>
+-                                        Create Allocation
+-                                    </Button>
+-                                )}
+-                            </div>
+-                        </Can>
+-                    )}
+                 </>
+             )}
+         </ServerContentBlock>
+diff --git a/resources/scripts/components/server/settings/SettingsContainer.tsx b/resources/scripts/components/server/settings/SettingsContainer.tsx
+index bcdc80b..d33583a 100644
+--- a/resources/scripts/components/server/settings/SettingsContainer.tsx
++++ b/resources/scripts/components/server/settings/SettingsContainer.tsx
+@@ -1,62 +1,22 @@
+ import React from 'react';
+ import TitledGreyBox from '@/components/elements/TitledGreyBox';
+ import { ServerContext } from '@/state/server';
+-import { useStoreState } from 'easy-peasy';
+ import RenameServerBox from '@/components/server/settings/RenameServerBox';
+ import FlashMessageRender from '@/components/FlashMessageRender';
+ import Can from '@/components/elements/Can';
+-import ReinstallServerBox from '@/components/server/settings/ReinstallServerBox';
+ import tw from 'twin.macro';
+-import Input from '@/components/elements/Input';
+-import Label from '@/components/elements/Label';
+ import ServerContentBlock from '@/components/elements/ServerContentBlock';
+-import isEqual from 'react-fast-compare';
+ import CopyOnClick from '@/components/elements/CopyOnClick';
+-import { ip } from '@/lib/formatters';
+-import { Button } from '@/components/elements/button/index';
+ 
+ export default () => {
+-    const username = useStoreState((state) => state.user.data!.username);
+-    const id = ServerContext.useStoreState((state) => state.server.data!.id);
+     const uuid = ServerContext.useStoreState((state) => state.server.data!.uuid);
+     const node = ServerContext.useStoreState((state) => state.server.data!.node);
+-    const sftp = ServerContext.useStoreState((state) => state.server.data!.sftpDetails, isEqual);
+ 
+     return (
+         <ServerContentBlock title={'Settings'}>
+             <FlashMessageRender byKey={'settings'} css={tw`mb-4`} />
+             <div css={tw`md:flex`}>
+                 <div css={tw`w-full md:flex-1 md:mr-10`}>
+-                    <Can action={'file.sftp'}>
+-                        <TitledGreyBox title={'SFTP Details'} css={tw`mb-6 md:mb-10`}>
+-                            <div>
+-                                <Label>Server Address</Label>
+-                                <CopyOnClick text={`sftp://${ip(sftp.ip)}:${sftp.port}`}>
+-                                    <Input type={'text'} value={`sftp://${ip(sftp.ip)}:${sftp.port}`} readOnly />
+-                                </CopyOnClick>
+-                            </div>
+-                            <div css={tw`mt-6`}>
+-                                <Label>Username</Label>
+-                                <CopyOnClick text={`${username}.${id}`}>
+-                                    <Input type={'text'} value={`${username}.${id}`} readOnly />
+-                                </CopyOnClick>
+-                            </div>
+-                            <div css={tw`mt-6 flex items-center`}>
+-                                <div css={tw`flex-1`}>
+-                                    <div css={tw`border-l-4 border-cyan-500 p-3`}>
+-                                        <p css={tw`text-xs text-neutral-200`}>
+-                                            Your SFTP password is the same as the password you use to access this panel.
+-                                        </p>
+-                                    </div>
+-                                </div>
+-                                <div css={tw`ml-4`}>
+-                                    <a href={`sftp://${username}.${id}@${ip(sftp.ip)}:${sftp.port}`}>
+-                                        <Button.Text variant={Button.Variants.Secondary}>Launch SFTP</Button.Text>
+-                                    </a>
+-                                </div>
+-                            </div>
+-                        </TitledGreyBox>
+-                    </Can>
+                     <TitledGreyBox title={'Debug Information'} css={tw`mb-6 md:mb-10`}>
+                         <div css={tw`flex items-center justify-between text-sm`}>
+                             <p>Node</p>
+@@ -76,9 +36,6 @@ export default () => {
+                             <RenameServerBox />
+                         </div>
+                     </Can>
+-                    <Can action={'settings.reinstall'}>
+-                        <ReinstallServerBox />
+-                    </Can>
+                 </div>
+             </div>
+         </ServerContentBlock>
+diff --git a/resources/scripts/components/server/startup/StartupContainer.tsx b/resources/scripts/components/server/startup/StartupContainer.tsx
+index 35bb9a6..7f3cddf 100644
+--- a/resources/scripts/components/server/startup/StartupContainer.tsx
++++ b/resources/scripts/components/server/startup/StartupContainer.tsx
+@@ -1,4 +1,4 @@
+-import React, { useCallback, useEffect, useState } from 'react';
++import React, { useEffect } from 'react';
+ import TitledGreyBox from '@/components/elements/TitledGreyBox';
+ import tw from 'twin.macro';
+ import VariableBox from '@/components/server/startup/VariableBox';
+@@ -9,38 +9,24 @@ import { ServerError } from '@/components/elements/ScreenBlock';
+ import { httpErrorToHuman } from '@/api/http';
+ import { ServerContext } from '@/state/server';
+ import { useDeepCompareEffect } from '@/plugins/useDeepCompareEffect';
+-import Select from '@/components/elements/Select';
+ import isEqual from 'react-fast-compare';
+-import Input from '@/components/elements/Input';
+-import setSelectedDockerImage from '@/api/server/setSelectedDockerImage';
+-import InputSpinner from '@/components/elements/InputSpinner';
+-import useFlash from '@/plugins/useFlash';
+ 
+ const StartupContainer = () => {
+-    const [loading, setLoading] = useState(false);
+-    const { clearFlashes, clearAndAddHttpError } = useFlash();
+-
+     const uuid = ServerContext.useStoreState((state) => state.server.data!.uuid);
+     const variables = ServerContext.useStoreState(
+         ({ server }) => ({
+             variables: server.data!.variables,
+             invocation: server.data!.invocation,
+-            dockerImage: server.data!.dockerImage,
+         }),
+         isEqual
+     );
+ 
+     const { data, error, isValidating, mutate } = getServerStartup(uuid, {
+         ...variables,
+-        dockerImages: { [variables.dockerImage]: variables.dockerImage },
++        dockerImages: {},
+     });
+ 
+     const setServerFromState = ServerContext.useStoreActions((actions) => actions.server.setServerFromState);
+-    const isCustomImage =
+-        data &&
+-        !Object.values(data.dockerImages)
+-            .map((v) => v.toLowerCase())
+-            .includes(variables.dockerImage.toLowerCase());
+ 
+     useEffect(() => {
+         // Since we're passing in initial data this will not trigger on mount automatically. We
+@@ -59,23 +45,6 @@ const StartupContainer = () => {
+         }));
+     }, [data]);
+ 
+-    const updateSelectedDockerImage = useCallback(
+-        (v: React.ChangeEvent<HTMLSelectElement>) => {
+-            setLoading(true);
+-            clearFlashes('startup:image');
+-
+-            const image = v.currentTarget.value;
+-            setSelectedDockerImage(uuid, image)
+-                .then(() => setServerFromState((s) => ({ ...s, dockerImage: image })))
+-                .catch((error) => {
+-                    console.error(error);
+-                    clearAndAddHttpError({ key: 'startup:image', error });
+-                })
+-                .then(() => setLoading(false));
+-        },
+-        [uuid]
+-    );
+-
+     return !data ? (
+         !error || (error && isValidating) ? (
+             <Spinner centered size={Spinner.Size.LARGE} />
+@@ -83,46 +52,13 @@ const StartupContainer = () => {
+             <ServerError title={'Oops!'} message={httpErrorToHuman(error)} onRetry={() => mutate()} />
+         )
+     ) : (
+-        <ServerContentBlock title={'Startup Settings'} showFlashKey={'startup:image'}>
++        <ServerContentBlock title={'Startup Settings'}>
+             <div css={tw`md:flex`}>
+                 <TitledGreyBox title={'Startup Command'} css={tw`flex-1`}>
+                     <div css={tw`px-1 py-2`}>
+                         <p css={tw`font-mono bg-neutral-900 rounded py-2 px-4`}>{data.invocation}</p>
+                     </div>
+                 </TitledGreyBox>
+-                <TitledGreyBox title={'Docker Image'} css={tw`flex-1 lg:flex-none lg:w-1/3 mt-8 md:mt-0 md:ml-10`}>
+-                    {Object.keys(data.dockerImages).length > 1 && !isCustomImage ? (
+-                        <>
+-                            <InputSpinner visible={loading}>
+-                                <Select
+-                                    disabled={Object.keys(data.dockerImages).length < 2}
+-                                    onChange={updateSelectedDockerImage}
+-                                    defaultValue={variables.dockerImage}
+-                                >
+-                                    {Object.keys(data.dockerImages).map((key) => (
+-                                        <option key={data.dockerImages[key]} value={data.dockerImages[key]}>
+-                                            {key}
+-                                        </option>
+-                                    ))}
+-                                </Select>
+-                            </InputSpinner>
+-                            <p css={tw`text-xs text-neutral-300 mt-2`}>
+-                                This is an advanced feature allowing you to select a Docker image to use when running
+-                                this server instance.
+-                            </p>
+-                        </>
+-                    ) : (
+-                        <>
+-                            <Input disabled readOnly value={variables.dockerImage} />
+-                            {isCustomImage && (
+-                                <p css={tw`text-xs text-neutral-300 mt-2`}>
+-                                    This {"server's"} Docker image has been manually set by an administrator and cannot
+-                                    be changed through this UI.
+-                                </p>
+-                            )}
+-                        </>
+-                    )}
+-                </TitledGreyBox>
+             </div>
+             <h3 css={tw`mt-8 mb-2 text-2xl`}>Variables</h3>
+             <div css={tw`grid gap-8 md:grid-cols-2`}>
+diff --git a/resources/scripts/routers/ServerRouter.tsx b/resources/scripts/routers/ServerRouter.tsx
+index 2976cf7..66b0590 100644
+--- a/resources/scripts/routers/ServerRouter.tsx
++++ b/resources/scripts/routers/ServerRouter.tsx
+@@ -1,4 +1,3 @@
+-import TransferListener from '@/components/server/TransferListener';
+ import React, { useEffect, useState } from 'react';
+ import { NavLink, Route, Switch, useRouteMatch } from 'react-router-dom';
+ import NavigationBar from '@/components/NavigationBar';
+@@ -101,7 +100,6 @@ export default () => {
+                         </SubNavigation>
+                     </CSSTransition>
+                     <InstallListener />
+-                    <TransferListener />
+                     <WebsocketHandler />
+                     {inConflictState && (!rootAdmin || (rootAdmin && !location.pathname.endsWith(`/server/${id}`))) ? (
+                         <ConflictStateRenderer />
+diff --git a/resources/scripts/routers/routes.ts b/resources/scripts/routers/routes.ts
+index 8fba642..23dd93f 100644
+--- a/resources/scripts/routers/routes.ts
++++ b/resources/scripts/routers/routes.ts
+@@ -1,6 +1,5 @@
+ import React, { lazy } from 'react';
+ import ServerConsole from '@/components/server/console/ServerConsoleContainer';
+-import DatabasesContainer from '@/components/server/databases/DatabasesContainer';
+ import ScheduleContainer from '@/components/server/schedules/ScheduleContainer';
+ import UsersContainer from '@/components/server/users/UsersContainer';
+ import BackupContainer from '@/components/server/backups/BackupContainer';
+@@ -10,7 +9,6 @@ import FileManagerContainer from '@/components/server/files/FileManagerContainer
+ import SettingsContainer from '@/components/server/settings/SettingsContainer';
+ import AccountOverviewContainer from '@/components/dashboard/AccountOverviewContainer';
+ import AccountApiContainer from '@/components/dashboard/AccountApiContainer';
+-import AccountSSHContainer from '@/components/dashboard/ssh/AccountSSHContainer';
+ import ActivityLogContainer from '@/components/dashboard/activity/ActivityLogContainer';
+ import ServerActivityLogContainer from '@/components/server/ServerActivityLogContainer';
+ 
+@@ -55,11 +53,6 @@ export default {
+             name: 'API Credentials',
+             component: AccountApiContainer,
+         },
+-        {
+-            path: '/ssh',
+-            name: 'SSH Keys',
+-            component: AccountSSHContainer,
+-        },
+         {
+             path: '/activity',
+             name: 'Activity',
+@@ -86,12 +79,6 @@ export default {
+             name: undefined,
+             component: FileEditContainer,
+         },
+-        {
+-            path: '/databases',
+-            permission: 'database.*',
+-            name: 'Databases',
+-            component: DatabasesContainer,
+-        },
+         {
+             path: '/schedules',
+             permission: 'schedule.*',
+@@ -130,7 +117,7 @@ export default {
+         },
+         {
+             path: '/settings',
+-            permission: ['settings.*', 'file.sftp'],
++            permission: ['settings.*'],
+             name: 'Settings',
+             component: SettingsContainer,
+         },
+diff --git a/resources/views/admin/servers/new.blade.php b/resources/views/admin/servers/new.blade.php
+index 4198634..74e75ae 100644
+--- a/resources/views/admin/servers/new.blade.php
++++ b/resources/views/admin/servers/new.blade.php
+@@ -251,14 +251,6 @@
+                         <select id="pEggId" name="egg_id" class="form-control"></select>
+                         <p class="small text-muted no-margin">Select the Egg that will define how this server should operate.</p>
+                     </div>
+-                    <div class="form-group col-xs-12">
+-                        <div class="checkbox checkbox-primary no-margin-bottom">
+-                            <input type="checkbox" id="pSkipScripting" name="skip_scripts" value="1" {{ \Pterodactyl\Helpers\Utilities::checked('skip_scripts', 0) }} />
+-                            <label for="pSkipScripting" class="strong">Skip Egg Install Script</label>
+-                        </div>
+-
+-                        <p class="small text-muted no-margin">If the selected Egg has an install script attached to it, the script will run during the install. If you would like to skip this step, check this box.</p>
+-                    </div>
+                 </div>
+             </div>
+         </div>
+@@ -266,15 +258,17 @@
+         <div class="col-md-6">
+             <div class="box">
+                 <div class="box-header with-border">
+-                    <h3 class="box-title">Docker Configuration</h3>
++                    <h3 class="box-title">Container Configuration</h3>
+                 </div>
+ 
+                 <div class="box-body row">
+                     <div class="form-group col-xs-12">
+-                        <label for="pDefaultContainer">Docker Image</label>
+-                        <select id="pDefaultContainer" name="image" class="form-control"></select>
+-                        <input id="pDefaultContainerCustom" name="custom_image" value="{{ old('custom_image') }}" class="form-control" placeholder="Or enter a custom image..." style="margin-top:1rem"/>
+-                        <p class="small text-muted no-margin">This is the default Docker image that will be used to run this server. Select an image from the dropdown above, or enter a custom image in the text field above.</p>
++                        <div style="display: none;">
++                            <label for="pDefaultContainer">Docker Image</label>
++                            <select id="pDefaultContainer" name="image" class="form-control"></select>
++                            <input id="pDefaultContainerCustom" name="custom_image" value="{{ old('custom_image') }}" class="form-control" type="hidden" />
++                        </div>
++                        <p class="small text-muted no-margin">HYDRA Core runs every instance as a plain JVM subprocess and does not use Docker images. The egg&rsquo;s first image key is stored only because the panel requires a value for this field; it has no effect on how the server runs.</p>
+                     </div>
+                 </div>
+             </div>
+diff --git a/resources/views/admin/servers/partials/navigation.blade.php b/resources/views/admin/servers/partials/navigation.blade.php
+index 964eac8..b04b6be 100644
+--- a/resources/views/admin/servers/partials/navigation.blade.php
++++ b/resources/views/admin/servers/partials/navigation.blade.php
+@@ -18,9 +18,6 @@
+                     <li class="{{ $router->currentRouteNamed('admin.servers.view.startup') ? 'active' : '' }}">
+                         <a href="{{ route('admin.servers.view.startup', $server->id) }}">Startup</a>
+                     </li>
+-                    <li class="{{ $router->currentRouteNamed('admin.servers.view.database') ? 'active' : '' }}">
+-                        <a href="{{ route('admin.servers.view.database', $server->id) }}">Database</a>
+-                    </li>
+                     <li class="{{ $router->currentRouteNamed('admin.servers.view.mounts') ? 'active' : '' }}">
+                         <a href="{{ route('admin.servers.view.mounts', $server->id) }}">Mounts</a>
+                     </li>
+diff --git a/resources/views/admin/servers/view/manage.blade.php b/resources/views/admin/servers/view/manage.blade.php
+index 470e55c..3e81fe0 100644
+--- a/resources/views/admin/servers/view/manage.blade.php
++++ b/resources/views/admin/servers/view/manage.blade.php
+@@ -23,13 +23,10 @@
+                     <h3 class="box-title">Reinstall Server</h3>
+                 </div>
+                 <div class="box-body">
+-                    <p>This will reinstall the server with the assigned service scripts. <strong>Danger!</strong> This could overwrite server data.</p>
++                    <p>Re-runs installation for this server. HYDRA Core has no egg install scripts &mdash; installation means ensuring the JVM, fetching the server jar and writing <code>eula.txt</code> and <code>server.properties</code>.</p>
+                 </div>
+                 <div class="box-footer">
+-                    @if(! $server->canBeReinstalled())
+-                        <button class="btn btn-danger disabled">Reinstall Server</button>
+-                        <p style="padding-top: 1rem;">This server is set to skip its install script. Disable "Skip Egg Install Script" on the startup page to reinstall it.</p>
+-                    @elseif($server->isInstalled())
++                    @if($server->isInstalled())
+                         <form action="{{ route('admin.servers.view.manage.reinstall', $server->id) }}" method="POST">
+                             {!! csrf_field() !!}
+                             <button type="submit" class="btn btn-danger">Reinstall Server</button>
+@@ -94,112 +91,10 @@
+                 </div>
+             </div>
+         @endif
+-
+-        @if(is_null($server->transfer))
+-            <div class="col-sm-4">
+-                <div class="box box-success">
+-                    <div class="box-header with-border">
+-                        <h3 class="box-title">Transfer Server</h3>
+-                    </div>
+-                    <div class="box-body">
+-                        <p>
+-                            Transfer this server to another node connected to this panel.
+-                            <strong>Warning!</strong> This feature has not been fully tested and may have bugs.
+-                        </p>
+-                    </div>
+-
+-                    <div class="box-footer">
+-                        @if($canTransfer)
+-                            <button class="btn btn-success" data-toggle="modal" data-target="#transferServerModal">Transfer Server</button>
+-                        @else
+-                            <button class="btn btn-success disabled">Transfer Server</button>
+-                            <p style="padding-top: 1rem;">Transferring a server requires more than one node to be configured on your panel.</p>
+-                        @endif
+-                    </div>
+-                </div>
+-            </div>
+-        @else
+-            <div class="col-sm-4">
+-                <div class="box box-success">
+-                    <div class="box-header with-border">
+-                        <h3 class="box-title">Transfer Server</h3>
+-                    </div>
+-                    <div class="box-body">
+-                        <p>
+-                            This server is currently being transferred to another node.
+-                            Transfer was initiated at <strong>{{ $server->transfer->created_at }}</strong>
+-                        </p>
+-                    </div>
+-
+-                    <div class="box-footer">
+-                        <button class="btn btn-success disabled">Transfer Server</button>
+-                    </div>
+-                </div>
+-            </div>
+-        @endif
+-    </div>
+-
+-    <div class="modal fade" id="transferServerModal" tabindex="-1" role="dialog">
+-        <div class="modal-dialog" role="document">
+-            <div class="modal-content">
+-                <form action="{{ route('admin.servers.view.manage.transfer', $server->id) }}" method="POST">
+-                    <div class="modal-header">
+-                        <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+-                        <h4 class="modal-title">Transfer Server</h4>
+-                    </div>
+-
+-                    <div class="modal-body">
+-                        <div class="row">
+-                            <div class="form-group col-md-12">
+-                                <label for="pNodeId">Node</label>
+-                                <select name="node_id" id="pNodeId" class="form-control">
+-                                    @foreach($locations as $location)
+-                                        <optgroup label="{{ $location->long }} ({{ $location->short }})">
+-                                            @foreach($location->nodes as $node)
+-
+-                                                @if($node->id != $server->node_id)
+-                                                    <option value="{{ $node->id }}"
+-                                                            @if($location->id === old('location_id')) selected @endif
+-                                                    >{{ $node->name }}</option>
+-                                                @endif
+-
+-                                            @endforeach
+-                                        </optgroup>
+-                                    @endforeach
+-                                </select>
+-                                <p class="small text-muted no-margin">The node which this server will be transferred to.</p>
+-                            </div>
+-
+-                            <div class="form-group col-md-12">
+-                                <label for="pAllocation">Default Allocation</label>
+-                                <select name="allocation_id" id="pAllocation" class="form-control"></select>
+-                                <p class="small text-muted no-margin">The main allocation that will be assigned to this server.</p>
+-                            </div>
+-
+-                            <div class="form-group col-md-12">
+-                                <label for="pAllocationAdditional">Additional Allocation(s)</label>
+-                                <select name="allocation_additional[]" id="pAllocationAdditional" class="form-control" multiple></select>
+-                                <p class="small text-muted no-margin">Additional allocations to assign to this server on creation.</p>
+-                            </div>
+-                        </div>
+-                    </div>
+-
+-                    <div class="modal-footer">
+-                        {!! csrf_field() !!}
+-                        <button type="button" class="btn btn-default btn-sm pull-left" data-dismiss="modal">Cancel</button>
+-                        <button type="submit" class="btn btn-success btn-sm">Confirm</button>
+-                    </div>
+-                </form>
+-            </div>
+-        </div>
+     </div>
+ @endsection
+ 
+ @section('footer-scripts')
+     @parent
+     {!! Theme::js('vendor/lodash/lodash.js') !!}
+-
+-    @if($canTransfer)
+-        {!! Theme::js('js/admin/server/transfer.js') !!}
+-    @endif
+ @endsection
+diff --git a/resources/views/admin/servers/view/startup.blade.php b/resources/views/admin/servers/view/startup.blade.php
+index f213b19..7d9cf9f 100644
+--- a/resources/views/admin/servers/view/startup.blade.php
++++ b/resources/views/admin/servers/view/startup.blade.php
+@@ -5,7 +5,7 @@
+ @endsection
+ 
+ @section('content-header')
+-    <h1>{{ $server->name }}<small>Control startup command as well as variables.</small></h1>
++    <h1>{{ $server->name }}<small>Manage the startup variables for this server.</small></h1>
+     <ol class="breadcrumb">
+         <li><a href="{{ route('admin.index') }}">Admin</a></li>
+         <li><a href="{{ route('admin.servers') }}">Servers</a></li>
+@@ -49,7 +49,6 @@
+                     <div class="col-xs-12">
+                         <p class="small text-danger">
+                             Changing any of the below values will result in the server processing a re-install command. The server will be stopped and will then proceed.
+-                            If you would like the service scripts to not run, ensure the box is checked at the bottom.
+                         </p>
+                         <p class="small text-danger">
+                             <strong>This is a destructive operation in many cases. This server will be stopped immediately in order for this action to proceed.</strong>
+@@ -73,26 +72,6 @@
+                         <select name="egg_id" id="pEggId" class="form-control"></select>
+                         <p class="small text-muted no-margin">Select the Egg that will provide processing data for this server.</p>
+                     </div>
+-                    <div class="form-group col-xs-12">
+-                        <div class="checkbox checkbox-primary no-margin-bottom">
+-                            <input id="pSkipScripting" name="skip_scripts" type="checkbox" value="1" @if($server->skip_scripts) checked @endif />
+-                            <label for="pSkipScripting" class="strong">Skip Egg Install Script</label>
+-                        </div>
+-                        <p class="small text-muted no-margin">If the selected Egg has an install script attached to it, the script will run during install. If you would like to skip this step, check this box.</p>
+-                    </div>
+-                </div>
+-            </div>
+-            <div class="box">
+-                <div class="box-header with-border">
+-                    <h3 class="box-title">Docker Image Configuration</h3>
+-                </div>
+-                <div class="box-body">
+-                    <div class="form-group">
+-                        <label for="pDockerImage">Image</label>
+-                        <select id="pDockerImage" name="docker_image" class="form-control"></select>
+-                        <input id="pDockerImageCustom" name="custom_docker_image" value="{{ old('custom_docker_image') }}" class="form-control" placeholder="Or enter a custom image..." style="margin-top:1rem"/>
+-                        <p class="small text-muted no-margin">This is the Docker image that will be used to run this server. Select an image from the dropdown or enter a custom image in the text field above.</p>
+-                    </div>
+                 </div>
+             </div>
+         </div>
+@@ -119,34 +98,6 @@
+             var parentChain = _.get(Pterodactyl.nests, $("#pNestId").val());
+             var objectChain = _.get(parentChain, 'eggs.' + selectedEgg);
+ 
+-            const images = _.get(objectChain, 'docker_images', [])
+-            $('#pDockerImage').html('');
+-            const keys = Object.keys(images);
+-            for (let i = 0; i < keys.length; i++) {
+-                let opt = document.createElement('option');
+-                opt.value = images[keys[i]];
+-                opt.innerText = keys[i] + " (" + images[keys[i]] + ")";
+-                if (objectChain.id === parseInt(Pterodactyl.server.egg_id) && Pterodactyl.server.image == opt.value) {
+-                    opt.selected = true
+-                }
+-                $('#pDockerImage').append(opt);
+-            }
+-            $('#pDockerImage').on('change', function () {
+-                $('#pDockerImageCustom').val('');
+-            })
+-
+-            if (objectChain.id === parseInt(Pterodactyl.server.egg_id)) {
+-                if ($('#pDockerImage').val() != Pterodactyl.server.image) {
+-                    $('#pDockerImageCustom').val(Pterodactyl.server.image);
+-                }
+-            }
+-
+-            if (!_.get(objectChain, 'startup', false)) {
+-                $('#pDefaultStartupCommand').val(_.get(parentChain, 'startup', 'ERROR: Startup Not Defined!'));
+-            } else {
+-                $('#pDefaultStartupCommand').val(_.get(objectChain, 'startup'));
+-            }
+-
+             $('#appendVariablesTo').html('');
+             $.each(_.get(objectChain, 'variables', []), function (i, item) {
+                 var setValue = _.get(Pterodactyl.server_variables, item.env_variable, item.default_value);
+diff --git a/routes/admin.php b/routes/admin.php
+index a1e102e..7d885b0 100644
+--- a/routes/admin.php
++++ b/routes/admin.php
+@@ -113,7 +113,6 @@ Route::group(['prefix' => 'servers'], function () {
+         Route::get('/view/{server:id}/details', [Admin\Servers\ServerViewController::class, 'details'])->name('admin.servers.view.details');
+         Route::get('/view/{server:id}/build', [Admin\Servers\ServerViewController::class, 'build'])->name('admin.servers.view.build');
+         Route::get('/view/{server:id}/startup', [Admin\Servers\ServerViewController::class, 'startup'])->name('admin.servers.view.startup');
+-        Route::get('/view/{server:id}/database', [Admin\Servers\ServerViewController::class, 'database'])->name('admin.servers.view.database');
+         Route::get('/view/{server:id}/mounts', [Admin\Servers\ServerViewController::class, 'mounts'])->name('admin.servers.view.mounts');
+     });
+ 
+@@ -123,18 +122,14 @@ Route::group(['prefix' => 'servers'], function () {
+     Route::post('/new', [Admin\Servers\CreateServerController::class, 'store']);
+     Route::post('/view/{server:id}/build', [Admin\ServersController::class, 'updateBuild']);
+     Route::post('/view/{server:id}/startup', [Admin\ServersController::class, 'saveStartup']);
+-    Route::post('/view/{server:id}/database', [Admin\ServersController::class, 'newDatabase']);
+     Route::post('/view/{server:id}/mounts', [Admin\ServersController::class, 'addMount'])->name('admin.servers.view.mounts.store');
+     Route::post('/view/{server:id}/manage/toggle', [Admin\ServersController::class, 'toggleInstall'])->name('admin.servers.view.manage.toggle');
+     Route::post('/view/{server:id}/manage/suspension', [Admin\ServersController::class, 'manageSuspension'])->name('admin.servers.view.manage.suspension');
+     Route::post('/view/{server:id}/manage/reinstall', [Admin\ServersController::class, 'reinstallServer'])->name('admin.servers.view.manage.reinstall');
+-    Route::post('/view/{server:id}/manage/transfer', [Admin\Servers\ServerTransferController::class, 'transfer'])->name('admin.servers.view.manage.transfer');
+     Route::post('/view/{server:id}/delete', [Admin\ServersController::class, 'delete']);
+ 
+     Route::patch('/view/{server:id}/details', [Admin\ServersController::class, 'setDetails']);
+-    Route::patch('/view/{server:id}/database', [Admin\ServersController::class, 'resetDatabasePassword']);
+ 
+-    Route::delete('/view/{server:id}/database/{database:id}/delete', [Admin\ServersController::class, 'deleteDatabase'])->name('admin.servers.view.database.delete');
+     Route::delete('/view/{server:id}/mounts/{mount:id}', [Admin\ServersController::class, 'deleteMount'])
+         ->name('admin.servers.view.mounts.delete');
+ });
+diff --git a/routes/api-client.php b/routes/api-client.php
+index b5595ec..0844cd7 100644
+--- a/routes/api-client.php
++++ b/routes/api-client.php
+@@ -38,12 +38,6 @@ Route::prefix('/account')->middleware(AccountSubject::class)->group(function ()
+     Route::get('/api-keys', [Client\ApiKeyController::class, 'index']);
+     Route::post('/api-keys', [Client\ApiKeyController::class, 'store']);
+     Route::delete('/api-keys/{identifier}', [Client\ApiKeyController::class, 'delete']);
+-
+-    Route::prefix('/ssh-keys')->group(function () {
+-        Route::get('/', [Client\SSHKeyController::class, 'index']);
+-        Route::post('/', [Client\SSHKeyController::class, 'store']);
+-        Route::post('/remove', [Client\SSHKeyController::class, 'delete']);
+-    });
+ });
+ 
+ /*
+@@ -72,14 +66,6 @@ Route::group([
+     Route::post('/command', [Client\Servers\CommandController::class, 'index']);
+     Route::post('/power', [Client\Servers\PowerController::class, 'index']);
+ 
+-    Route::group(['prefix' => '/databases'], function () {
+-        Route::get('/', [Client\Servers\DatabaseController::class, 'index']);
+-        Route::middleware([ResourceLimit::Database->middleware()])
+-            ->post('/', [Client\Servers\DatabaseController::class, 'store']);
+-        Route::post('/{database}/rotate-password', [Client\Servers\DatabaseController::class, 'rotatePassword']);
+-        Route::delete('/{database}', [Client\Servers\DatabaseController::class, 'delete']);
+-    });
+-
+     Route::group(['prefix' => '/files'], function () {
+         Route::get('/list', [Client\Servers\FileController::class, 'directory']);
+         Route::get('/contents', [Client\Servers\FileController::class, 'contents']);
+@@ -112,12 +98,9 @@ Route::group([
+     });
+ 
+     Route::group(['prefix' => '/network'], function () {
++        // Allocations are operator-declared in hydra-config.json and reported by the
++        // daemon read-only; the panel must not create, delete or repoint them.
+         Route::get('/allocations', [Client\Servers\NetworkAllocationController::class, 'index']);
+-        Route::middleware([ResourceLimit::Allocation->middleware()])
+-            ->post('/allocations', [Client\Servers\NetworkAllocationController::class, 'store']);
+-        Route::post('/allocations/{allocation}', [Client\Servers\NetworkAllocationController::class, 'update']);
+-        Route::post('/allocations/{allocation}/primary', [Client\Servers\NetworkAllocationController::class, 'setPrimary']);
+-        Route::delete('/allocations/{allocation}', [Client\Servers\NetworkAllocationController::class, 'delete']);
+     });
+ 
+     Route::group(['prefix' => '/users'], function () {
+@@ -148,6 +131,5 @@ Route::group([
+     Route::group(['prefix' => '/settings'], function () {
+         Route::post('/rename', [Client\Servers\SettingsController::class, 'rename']);
+         Route::post('/reinstall', [Client\Servers\SettingsController::class, 'reinstall']);
+-        Route::put('/docker-image', [Client\Servers\SettingsController::class, 'dockerImage']);
+     });
+ });

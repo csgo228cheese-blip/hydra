@@ -1,0 +1,905 @@
+/*
+ * Creating a server and deleting one, in the interface's own dialogs.
+ *
+ * Pterodactyl's client area has no screen for either - in their design both are the hosting administrator's
+ * job, done from a server-rendered administration area we do not ship - so the two dialogs live here. Their
+ * *look* does not: every element below is the markup their own components render, with their own class names,
+ * so a dialog of ours is the same dialog as the one behind "Reinstall Server" and not a look-alike.
+ *
+ * Where each piece comes from (all of it checked against the stylesheets the panel ships, not assumed):
+ *
+ *   dialog      components/elements/dialog/Dialog.tsx + DialogFooter.tsx + style.module.css
+ *               the `style-module_*` names are that module's compiled classes in this build
+ *   buttons     components/elements/button - Button.Text for Cancel, Button.Danger for the destructive one,
+ *               Button (primary) for the other, exactly as their own dialogs pair them
+ *   input       components/elements/inputs (Input.Text) - `form-input` plus the module's own class
+ *   checkbox    components/elements/Input (the only checkbox the client area renders)
+ *   labels      components/elements/Label
+ *   alerts      components/elements/alert/Alert
+ *   spinner     components/elements/Spinner, for the button that is working
+ *
+ * The one thing that is not a class is the select's arrow: their Select component draws it in its own CSS
+ * rather than in a utility class, so those declarations are copied verbatim from Select.tsx.
+ */
+(function () {
+    'use strict';
+
+    var API = '/api/client/servers';
+
+    /** Their compiled class names, as the panel's own stylesheets define them. */
+    var C = {
+        backdrop: 'fixed inset-0 bg-gray-900/50 z-40',
+        scroller: 'fixed inset-0 overflow-y-auto z-50',
+        container: 'style-module_suvjioDE',
+        panel: 'style-module_roOGoeRb',
+        content: 'flex p-6 pb-0 overflow-y-auto',
+        column: 'flex-1 max-h-[70vh] min-w-0',
+        titleRow: 'flex items-center',
+        title: 'style-module_Lib9Jbcw',
+        spacer: 'invisible h-6',
+        footer: 'px-6 py-3 bg-gray-700 flex items-center justify-end space-x-3 rounded-b',
+        closeBox: 'absolute right-0 top-0 m-4',
+        closeIcon: 'style-module_L2YCke5n',
+        button: 'style-module_tpzh9TL4 style-module_G19Z2bxH',
+        text: 'style-module_ATwWHiM7',
+        danger: 'style-module_TENjnzzX',
+        small: 'style-module_LtOQWOo2',
+        square: 'style-module_JOR3dDvS',
+        input: 'form-input styles-module_TkuF28YG',
+        // Literally their checkbox: the class list their Input component renders, read from the file manager.
+        checkbox: 'Input-sc-19rce1w-0 lbwZzj',
+        label: 'block text-xs uppercase text-neutral-200 mb-1',
+        help: 'text-sm text-neutral-400 mt-1',
+        row: 'grid grid-cols-2 gap-4',
+        block: 'mt-6',
+        select: 'shadow-none block p-3 pr-8 rounded border w-full text-sm transition-colors duration-150 '
+            + 'ease-linear bg-neutral-600 border-neutral-500 text-neutral-200',
+        alert: 'flex items-center border-l-8 text-gray-50 rounded-md shadow px-4 py-3',
+        alertDanger: 'border-red-500 bg-red-500/25',
+        alertWarning: 'border-yellow-500 bg-yellow-500/25',
+        alertIcon: 'w-6 h-6 mr-2',
+        alertIconDanger: 'text-red-400',
+        alertIconWarning: 'text-yellow-500'
+    };
+
+    /** Their Select component's own declarations, verbatim: the caret and the resets around it. */
+    var SELECT_CARET = 'appearance:none;-webkit-appearance:none;-moz-appearance:none;'
+        + 'background-size:1rem;background-repeat:no-repeat;'
+        + 'background-position-x:calc(100% - 0.75rem);background-position-y:center;'
+        + "background-image:url(\"data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg'"
+        + " viewBox='0 0 20 20'%3e%3cpath fill='%23C3D1DF' d='M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10"
+        + " 10.828 5.757 6.586 4.343 8z'/%3e%3c/svg%3e \")";
+
+    /** Heroicons as their bundle draws them: viewBox 24, stroked, rounded. */
+    var ICON_ATTRIBUTES = {
+        xmlns: 'http://www.w3.org/2000/svg',
+        fill: 'none',
+        viewBox: '0 0 24 24',
+        'stroke-width': '2',
+        stroke: 'currentColor',
+        'aria-hidden': 'true'
+    };
+    var ICON_DANGER = 'M20.618 5.984A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02'
+        + ' 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z'
+        + 'M12 9v2m0 4h.01';
+    var ICON_WARNING = 'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694'
+        + '-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z';
+    var ICON_CLOSE = 'M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293'
+        + ' 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010'
+        + '-1.414z';
+
+    var sequence = 0;
+
+    // ------------------------------------------------------------------ small helpers
+
+    function admin() {
+        return !!(window.PterodactylUser && window.PterodactylUser.root_admin);
+    }
+
+    function element(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) {
+            node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+            node.textContent = text;
+        }
+        return node;
+    }
+
+    function icon(paths, className) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        Object.keys(ICON_ATTRIBUTES).forEach(function (name) {
+            svg.setAttribute(name, ICON_ATTRIBUTES[name]);
+        });
+        if (className) {
+            svg.setAttribute('class', className);
+        }
+        (Array.isArray(paths) ? paths : [paths]).forEach(function (d) {
+            var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('stroke-linecap', 'round');
+            path.setAttribute('stroke-linejoin', 'round');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    function csrf() {
+        var match = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+
+    /** What the API said, or their wording for "that request failed". */
+    function detailOf(payload, fallback) {
+        var first = payload && payload.errors && payload.errors[0];
+        var detail = first && (first.detail || first.title);
+        return detail || fallback;
+    }
+
+    // ------------------------------------------------------------------ the dialog itself
+
+    /**
+     * Their dialog, element for element: a dimmed page, a scroller, a centred panel, a title, room for
+     * anything the caller puts in, a footer with the buttons on the right, and their close button.
+     */
+    function dialog(titleText) {
+        var id = ++sequence;
+        var root = element('div');
+        root.setAttribute('role', 'dialog');
+        root.setAttribute('aria-modal', 'true');
+        root.setAttribute('aria-labelledby', 'hydra-dialog-title-' + id);
+
+        var backdrop = element('div', C.backdrop);
+        var scroller = element('div', C.scroller);
+        var container = element('div', C.container);
+        var panel = element('div', C.panel);
+        // Their dialog opens with framer-motion: the dimmed page fades in and the panel scales up from 0.75,
+        // both over 150ms (Dialog.tsx, variants open/closed). A transition is a transition, so that is what
+        // this is, at their duration and with their shape of easing.
+        backdrop.style.opacity = '0';
+        backdrop.style.transition = 'opacity 150ms ease-out';
+        panel.style.opacity = '0';
+        panel.style.transform = 'scale(0.75)';
+        panel.style.transition = 'opacity 150ms ease-out, transform 150ms ease-out';
+        var content = element('div', C.content);
+        var column = element('div', C.column);
+        var titleBox = element('div');
+
+        var heading = element('h2', C.title, titleText);
+        heading.id = 'hydra-dialog-title-' + id;
+        titleBox.appendChild(heading);
+        var titleRow = element('div', C.titleRow);
+        titleRow.appendChild(titleBox);
+        column.appendChild(titleRow);
+
+        var body = element('div');
+        column.appendChild(body);
+        column.appendChild(element('div', C.spacer));
+        content.appendChild(column);
+        panel.appendChild(content);
+
+        var footer = element('div', C.footer);
+        panel.appendChild(footer);
+
+        var closeButton = element('button', C.button + ' ' + C.text + ' ' + C.small + ' ' + C.square);
+        closeButton.type = 'button';
+        closeButton.appendChild(icon(ICON_CLOSE, C.closeIcon));
+        var closeBox = element('div', C.closeBox);
+        closeBox.appendChild(closeButton);
+        panel.appendChild(closeBox);
+
+        container.appendChild(panel);
+        scroller.appendChild(container);
+        root.appendChild(backdrop);
+        root.appendChild(scroller);
+
+        var previousFocus = document.activeElement;
+        var closed = false;
+        var dismiss = function () {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            document.removeEventListener('keydown', onKey, true);
+            backdrop.style.transition = 'opacity 150ms ease-in';
+            panel.style.transition = 'opacity 150ms ease-in, transform 150ms ease-in';
+            backdrop.style.opacity = '0';
+            panel.style.opacity = '0';
+            panel.style.transform = 'scale(0.75)';
+            window.setTimeout(function () {
+                root.remove();
+            }, 160);
+            if (previousFocus && previousFocus.focus) {
+                previousFocus.focus();
+            }
+        };
+        var onKey = function (event) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                dismiss();
+                return;
+            }
+            if (event.key !== 'Tab') {
+                return;
+            }
+            // Their dialog keeps the keyboard inside itself; so does this one.
+            var focusable = panel.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]),'
+                + ' select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+            if (!focusable.length) {
+                return;
+            }
+            var first = focusable[0];
+            var last = focusable[focusable.length - 1];
+            if (event.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+        document.addEventListener('keydown', onKey, true);
+
+        // A click that starts and ends on the dimmed part closes it; one that ends on the panel does not.
+        var pressedOutside = false;
+        container.addEventListener('mousedown', function (event) {
+            pressedOutside = event.target === container;
+        });
+        container.addEventListener('mouseup', function (event) {
+            if (pressedOutside && event.target === container) {
+                dismiss();
+            }
+            pressedOutside = false;
+        });
+        closeButton.addEventListener('click', function () {
+            dismiss();
+        });
+
+        (document.getElementById('modal-portal') || document.body).appendChild(root);
+        requestAnimationFrame(function () {
+            backdrop.style.opacity = '1';
+            panel.style.opacity = '1';
+            panel.style.transform = 'scale(1)';
+        });
+
+        return {
+            panel: panel,
+            body: body,
+            footer: footer,
+            close: dismiss,
+            /** One of their buttons, in the variant the caller asks for. */
+            addButton: function (label, variant, onClick, disabled) {
+                var button = element('button', C.button + (variant ? ' ' + variant : ''));
+                button.type = 'button';
+                button.textContent = label;
+                button.disabled = !!disabled;
+                button.addEventListener('click', function () {
+                    onClick(button);
+                });
+                footer.appendChild(button);
+                return button;
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------ deleting a server
+
+    /**
+     * @param options {id, after} - {@code after} is where a successful delete lands; the default is the
+     *                server list, because the screen that asked the question now describes nothing.
+     *
+     * <p>The name is read here rather than handed in by whoever opened the dialog. Renaming a server happens
+     * on the same screen that offers to delete it, and a dialog that demands the name from before the rename
+     * is a dialog nobody can satisfy.
+     */
+    function deleteServer(options) {
+        if (!admin()) {
+            return;
+        }
+        fetch(API + '/' + encodeURIComponent(options.id), { headers: { 'Accept': 'application/json' } })
+            .then(function (response) {
+                return response.ok ? response.json() : null;
+            })
+            .then(function (body) {
+                var name = body && body.attributes ? body.attributes.name : '';
+                if (!name) {
+                    throw new Error('this server could not be read');
+                }
+                askToDelete(options, name);
+            })
+            .catch(function (failure) {
+                var view = dialog('Delete server');
+                view.body.appendChild(element('p', 'text-sm text-neutral-300 mt-3',
+                    'The server could not be read, so there is nothing to confirm: ' + failure.message));
+                view.addButton('Close', null, function () { view.close(); });
+            });
+    }
+
+    function askToDelete(options, name) {
+        var view = dialog('Delete ' + name);
+        var explain = element('p', '', 'This stops the server, deletes its folder and everything in it, removes'
+            + ' its schedules and everyone\'s access, and forgets it. There is no undo.');
+        view.body.appendChild(explain);
+
+        var backupsLabel = element('label', 'flex items-center mt-6 text-sm text-neutral-200 cursor-pointer select-none');
+        backupsLabel.style.display = 'none';
+        var backups = element('input', C.checkbox + ' mr-2');
+        backups.type = 'checkbox';
+        var backupsText = element('span');
+        backupsLabel.appendChild(backups);
+        backupsLabel.appendChild(backupsText);
+        view.body.appendChild(backupsLabel);
+
+        // The name is shown, not transformed: the label used to uppercase it, which made "ATM10 To The Sky"
+        // and "ATM10 TO THE SKY" look identical while the check below demands an exact match. It is drawn in
+        // a monospace face so the one string the operator has to reproduce is unmistakable.
+        var label = element('label', 'block text-xs text-neutral-400 mt-6 mb-1',
+            'Type this server\'s name to confirm');
+        label.setAttribute('for', 'hydra-confirm-name');
+        view.body.appendChild(label);
+        view.body.appendChild(element('div', 'font-mono text-sm text-gray-100 break-all', name));
+        var input = element('input', C.input + ' mt-3');
+        input.id = 'hydra-confirm-name';
+        input.autocomplete = 'off';
+        view.body.appendChild(input);
+
+        // The count is asked for rather than handed in, so the card, the servers screen and the disk can
+        // never disagree about what is about to be deleted.
+        fetch(API + '/' + encodeURIComponent(options.id) + '/backups', {
+            headers: { 'Accept': 'application/json' }
+        }).then(function (response) {
+            return response.ok ? response.json() : null;
+        }).then(function (body) {
+            var list = (body && body.data) || [];
+            if (!list.length) {
+                return;
+            }
+            var bytes = 0;
+            list.forEach(function (entry) {
+                bytes += ((entry.attributes || {}).bytes) || 0;
+            });
+            backupsText.textContent = 'Delete its ' + list.length + ' backup' + (list.length === 1 ? '' : 's')
+                + ' as well' + (bytes ? ' (' + human(bytes) + ')' : '') + '. Otherwise they are kept.';
+            backupsLabel.style.display = 'flex';
+        }).catch(function () { /* no list, no choice: the backups stay, which is the safe default */ });
+
+        // Their dialogs put Cancel first and the action second; the action button's own class list carries
+        // the hover, the focus ring and the disabled colour, so nothing here fakes a disabled look.
+        view.addButton('Cancel', C.text, function () { view.close(); });
+        var go = view.addButton('Delete Server', C.danger, function (button) {
+            button.disabled = true;
+            var url = API + '/' + encodeURIComponent(options.id)
+                + (backups.checked ? '?delete_backups=1' : '');
+            fetch(url, { method: 'DELETE', headers: { 'X-XSRF-TOKEN': csrf() } })
+                .then(function (response) {
+                    if (response.ok || response.status === 404) {
+                        window.location.href = options.after || '/';
+                        return null;
+                    }
+                    return showError(response).then(function (message) {
+                        throw new Error(message);
+                    });
+                })
+                .catch(function (failure) {
+                    view.body.appendChild(notice('danger', failure.message));
+                    button.disabled = false;
+                });
+        }, true);
+
+        input.addEventListener('input', function () {
+            go.disabled = input.value !== name;
+        });
+        input.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' && !go.disabled) {
+                go.click();
+            }
+        });
+        input.focus();
+    }
+
+    // ------------------------------------------------------------------ creating a server
+
+    function select() {
+        var node = element('select', C.select);
+        node.setAttribute('style', SELECT_CARET);
+        return node;
+    }
+
+    function option(value, label) {
+        var node = element('option', '', label);
+        node.value = value;
+        return node;
+    }
+
+    function newServer() {
+        if (!admin()) {
+            return;
+        }
+        var view = dialog('Create Server');
+        var lead = element('p', '', 'Pick a core, and the core downloads it and verifies it before the server'
+            + ' ever starts.');
+        view.body.appendChild(lead);
+
+        var nameLabel = element('label', C.label + ' mt-6', 'Name');
+        nameLabel.setAttribute('for', 'hydra-name');
+        view.body.appendChild(nameLabel);
+        var name = element('input', C.input);
+        name.id = 'hydra-name';
+        name.placeholder = 'Survival';
+        name.autocomplete = 'off';
+        view.body.appendChild(name);
+
+        var idLabel = element('label', C.label + ' mt-6', 'Identifier (the folder name)');
+        idLabel.setAttribute('for', 'hydra-id');
+        view.body.appendChild(idLabel);
+        var identifier = element('input', C.input);
+        identifier.id = 'hydra-id';
+        identifier.placeholder = 'survival';
+        identifier.minLength = 3;
+        identifier.maxLength = 32;
+        identifier.autocomplete = 'off';
+        view.body.appendChild(identifier);
+
+        // A core, or a modpack that brings its own loader and Minecraft version.
+        var modeLabel = element('label', C.label + ' mt-6', 'What is being installed');
+        modeLabel.setAttribute('for', 'hydra-mode');
+        view.body.appendChild(modeLabel);
+        var mode = select();
+        mode.id = 'hydra-mode';
+        mode.appendChild(option('core', 'A server core I pick'));
+        mode.appendChild(option('modpack', 'A modpack'));
+        view.body.appendChild(mode);
+
+        var core = element('div');
+        core.appendChild(element('div', C.label + ' mt-6', 'Software'));
+        var provider = select();
+        provider.id = 'hydra-provider';
+        core.appendChild(provider);
+        core.appendChild(element('div', C.label + ' mt-6', 'Minecraft version'));
+        var version = select();
+        version.id = 'hydra-version';
+        core.appendChild(version);
+        view.body.appendChild(core);
+
+        var pack = element('div');
+        pack.style.display = 'none';
+        var packSourceLabel = element('label', C.label + ' mt-6', 'Where the pack comes from');
+        packSourceLabel.setAttribute('for', 'hydra-pack-source');
+        pack.appendChild(packSourceLabel);
+        var packSource = select();
+        packSource.id = 'hydra-pack-source';
+        packSource.appendChild(option('modrinth', 'Modrinth'));
+        packSource.appendChild(option('curseforge', 'CurseForge'));
+        pack.appendChild(packSource);
+
+        var packQueryLabel = element('label', C.label + ' mt-6', 'Search for a modpack');
+        packQueryLabel.setAttribute('for', 'hydra-pack-query');
+        pack.appendChild(packQueryLabel);
+        var queryRow = element('div', 'flex items-center space-x-3');
+        var packQuery = element('input', C.input);
+        packQuery.id = 'hydra-pack-query';
+        packQuery.placeholder = 'all the mods';
+        var find = element('button', C.button + ' ' + C.text + ' ' + C.small);
+        find.type = 'button';
+        find.textContent = 'Search';
+        queryRow.appendChild(packQuery);
+        queryRow.appendChild(find);
+        pack.appendChild(queryRow);
+
+        var packResultsLabel = element('label', C.label + ' mt-6', 'Modpack');
+        packResultsLabel.setAttribute('for', 'hydra-pack-results');
+        pack.appendChild(packResultsLabel);
+        var results = select();
+        results.id = 'hydra-pack-results';
+        results.size = 6;
+        pack.appendChild(results);
+
+        var packVersionLabel = element('label', C.label + ' mt-6', 'Version');
+        packVersionLabel.setAttribute('for', 'hydra-pack-versions');
+        pack.appendChild(packVersionLabel);
+        var packVersions = select();
+        packVersions.id = 'hydra-pack-versions';
+        pack.appendChild(packVersions);
+
+        var plan = element('p', C.help);
+        plan.style.display = 'none';
+        pack.appendChild(plan);
+        var warning = element('div', 'mt-4');
+        warning.style.display = 'none';
+        pack.appendChild(warning);
+        view.body.appendChild(pack);
+
+        var limits = element('div', C.row + ' mt-6');
+        var memoryBox = element('div');
+        var memoryLabel = element('label', C.label, 'Memory (MB)');
+        memoryLabel.setAttribute('for', 'hydra-memory');
+        memoryBox.appendChild(memoryLabel);
+        var memory = element('input', C.input);
+        memory.id = 'hydra-memory';
+        memory.type = 'number';
+        memory.min = 128;
+        memory.step = 128;
+        memory.value = 2048;
+        memoryBox.appendChild(memory);
+        var cpusBox = element('div');
+        var cpusLabel = element('label', C.label, 'CPU cores');
+        cpusLabel.setAttribute('for', 'hydra-cpus');
+        cpusBox.appendChild(cpusLabel);
+        var cpus = element('input', C.input);
+        cpus.id = 'hydra-cpus';
+        cpus.type = 'number';
+        cpus.min = 1;
+        cpus.max = 64;
+        cpus.value = 2;
+        cpusBox.appendChild(cpus);
+        limits.appendChild(memoryBox);
+        limits.appendChild(cpusBox);
+        view.body.appendChild(limits);
+
+        var diskLabel = element('label', C.label + ' mt-6', 'Disk limit (MB, 0 for no limit)');
+        diskLabel.setAttribute('for', 'hydra-disk');
+        view.body.appendChild(diskLabel);
+        var disk = element('input', C.input);
+        disk.id = 'hydra-disk';
+        disk.type = 'number';
+        disk.min = 0;
+        disk.step = 1024;
+        disk.value = 0;
+        view.body.appendChild(disk);
+
+        var portLabel = element('label', C.label + ' mt-6', 'Port (leave empty for the next free one)');
+        portLabel.setAttribute('for', 'hydra-port');
+        view.body.appendChild(portLabel);
+        var port = element('input', C.input);
+        port.id = 'hydra-port';
+        port.type = 'number';
+        port.min = 1;
+        port.max = 65535;
+        port.placeholder = 'auto';
+        view.body.appendChild(port);
+
+        var choice = { source: '', projectId: '', fileId: '', plan: null };
+        var packWarning = null;
+
+        var catalogue = function (url) {
+            return fetch(url, { credentials: 'same-origin' }).then(function (response) {
+                return response.json().catch(function () { return {}; }).then(function (payload) {
+                    if (!response.ok) {
+                        throw new Error(detailOf(payload, 'request failed: ' + response.status));
+                    }
+                    return payload.data || [];
+                });
+            });
+        };
+
+        var fillVersions = function () {
+            version.innerHTML = '';
+            return catalogue('/api/client/software/' + provider.value + '/versions').then(function (versions) {
+                versions.forEach(function (item) {
+                    version.appendChild(option(item, item));
+                });
+            });
+        };
+
+        var setMode = function () {
+            var isPack = mode.value === 'modpack';
+            core.style.display = isPack ? 'none' : '';
+            pack.style.display = isPack ? '' : 'none';
+            if (!isPack && packWarning) {
+                packWarning.style.display = 'none';
+            }
+        };
+        mode.addEventListener('change', setMode);
+
+        var showPackWarning = function (plan) {
+            warning.innerHTML = '';
+            if (packWarning) {
+                packWarning.remove();
+                packWarning = null;
+            }
+            if (!plan.needs_confirmation) {
+                return;
+            }
+            packWarning = notice('warning', plan.note || 'This pack has no server build.');
+            var confirmLabel = element('label', 'flex items-center mt-3 text-sm text-neutral-200 cursor-pointer'
+                + ' select-none');
+            var confirmed = element('input', C.checkbox + ' mr-2');
+            confirmed.type = 'checkbox';
+            confirmed.id = 'hydra-pack-confirmed';
+            confirmLabel.appendChild(confirmed);
+            confirmLabel.appendChild(element('span', '', 'Install it anyway, accepting that some mods may stop'
+                + ' the server from starting'));
+            packWarning.appendChild(confirmLabel);
+            warning.appendChild(packWarning);
+            warning.style.display = '';
+        };
+
+        var loadPackVersions = function () {
+            var source = packSource.value;
+            var project = results.value;
+            packVersions.innerHTML = '';
+            warning.style.display = 'none';
+            plan.style.display = 'none';
+            choice.projectId = project;
+            if (!project) {
+                return Promise.resolve();
+            }
+            return fetch('/api/client/modpacks/' + source + '/' + project + '/versions')
+                .then(function (response) {
+                    return response.json().catch(function () { return {}; }).then(function (body) {
+                        if (!response.ok) {
+                            throw new Error(detailOf(body, 'the versions could not be read: ' + response.status));
+                        }
+                        (body.data || []).forEach(function (entry) {
+                            packVersions.appendChild(option(entry.attributes.id, entry.attributes.name + ' - MC '
+                                + entry.attributes.minecraft + ' ' + entry.attributes.loader));
+                        });
+                    });
+                });
+        };
+
+        var readPlan = function () {
+            choice.source = packSource.value;
+            choice.projectId = results.value;
+            choice.fileId = packVersions.value;
+            if (!choice.projectId) {
+                return Promise.resolve();
+            }
+            plan.style.display = '';
+            plan.textContent = 'Reading the pack: its loader and its Minecraft version come from inside it...';
+            return fetch('/api/client/modpacks/plan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
+                body: JSON.stringify({ source: choice.source, projectId: choice.projectId, fileId: choice.fileId })
+            }).then(function (response) {
+                return response.json().catch(function () { return {}; }).then(function (body) {
+                    if (!response.ok) {
+                        throw new Error(detailOf(body, 'the pack could not be read: ' + response.status));
+                    }
+                    choice.plan = body.attributes;
+                    var found = choice.plan;
+                    plan.textContent = found.project_name + ' ' + found.version_name + ' - Minecraft '
+                        + found.minecraft + ', ' + found.loader + ' ' + found.loader_version + ', ' + found.mods
+                        + ' file(s)' + (found.client_only ? (', ' + found.client_only + ' client-only left out')
+                        : '') + (found.note ? ('. ' + found.note) : '');
+                    showPackWarning(found);
+                });
+            });
+        };
+
+        var fail = function (failure) {
+            view.body.appendChild(notice('danger', failure.message));
+        };
+
+        find.addEventListener('click', function () {
+            fetch('/api/client/modpacks/search?source=' + packSource.value + '&q='
+                + encodeURIComponent(packQuery.value)).then(function (response) {
+                return response.json().catch(function () { return {}; }).then(function (body) {
+                    if (!response.ok) {
+                        throw new Error(detailOf(body, 'the search failed: ' + response.status));
+                    }
+                    results.innerHTML = '';
+                    (body.data || []).forEach(function (entry) {
+                        results.appendChild(option(entry.attributes.id, entry.attributes.title + ' - '
+                            + (entry.attributes.description || '').slice(0, 90)));
+                    });
+                    plan.style.display = '';
+                    plan.textContent = (body.data || []).length + ' pack(s) found. Pick one.';
+                    return loadPackVersions();
+                });
+            }).catch(fail);
+        });
+        results.addEventListener('change', function () {
+            loadPackVersions().catch(fail);
+        });
+        packVersions.addEventListener('change', function () {
+            readPlan().catch(fail);
+        });
+        packSource.addEventListener('change', function () {
+            results.innerHTML = '';
+            packVersions.innerHTML = '';
+            plan.style.display = 'none';
+            warning.style.display = 'none';
+        });
+
+        // Cancel first, the action second: the order their own dialogs use.
+        view.addButton('Cancel', C.text, function () { view.close(); });
+        view.addButton('Create Server', null, function (button) {
+            var isPack = mode.value === 'modpack';
+            if (isPack && !choice.projectId) {
+                fail(new Error('Pick a modpack first, then its version.'));
+                return;
+            }
+            if (isPack && !choice.plan) {
+                fail(new Error('Read the pack first: pick a version.'));
+                return;
+            }
+            var confirmed = document.getElementById('hydra-pack-confirmed');
+            if (isPack && choice.plan.needs_confirmation && !(confirmed && confirmed.checked)) {
+                fail(new Error('This pack has no server build. Tick the box to install it anyway.'));
+                return;
+            }
+            button.disabled = true;
+            var body = {
+                id: identifier.value,
+                name: name.value,
+                memoryMb: Number(memory.value),
+                diskMb: Number(disk.value),
+                cpus: Number(cpus.value)
+            };
+            if (port.value) {
+                body.port = Number(port.value);
+            }
+            if (isPack) {
+                body.modpack = { source: choice.source, projectId: choice.projectId, fileId: choice.fileId };
+                body.confirmed = !!(confirmed && confirmed.checked);
+            } else {
+                body.provider = provider.value;
+                body.version = version.value;
+            }
+            fetch(API, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
+                body: JSON.stringify(body)
+            }).then(function (response) {
+                return response.json().catch(function () { return {}; }).then(function (payload) {
+                    if (!response.ok) {
+                        throw new Error(detailOf(payload, 'request failed: ' + response.status));
+                    }
+                    window.location.href = '/';
+                });
+            }).catch(function (failure) {
+                fail(failure);
+                button.disabled = false;
+            });
+        });
+
+        // The catalogue is ours, not a list somebody has to keep in step by hand.
+        if (!document.cookie.match(/(?:^|; )XSRF-TOKEN=/)) {
+            fetch('/sanctum/csrf-cookie', { credentials: 'same-origin' }).catch(function () { });
+        }
+        catalogue('/api/client/software').then(function (choices) {
+            choices.forEach(function (entry) {
+                var node = option(entry.id, entry.name);
+                node.title = entry.note || '';
+                provider.appendChild(node);
+            });
+            return fillVersions();
+        }).catch(fail);
+        provider.addEventListener('change', function () {
+            fillVersions().catch(fail);
+        });
+        setMode();
+        name.focus();
+    }
+
+    // ------------------------------------------------------------------ their alert, for a refusal
+
+    function alert(kind, message) {
+        var danger = kind === 'danger';
+        var box = element('div', C.alert + ' ' + (danger ? C.alertDanger : C.alertWarning) + ' mt-4');
+        box.appendChild(icon(danger ? ICON_DANGER : ICON_WARNING,
+            C.alertIcon + ' ' + (danger ? C.alertIconDanger : C.alertIconWarning)));
+        box.appendChild(element('span', '', message));
+        return box;
+    }
+
+    function showError(response) {
+        return response.json().catch(function () { return {}; }).then(function (payload) {
+            return detailOf(payload, 'request failed: ' + response.status);
+        });
+    }
+
+    function human(bytes) {
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var value = bytes || 0;
+        var unit = 0;
+        while (value >= 1024 && unit < units.length - 1) {
+            value /= 1024;
+            unit++;
+        }
+        return (value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)) + ' ' + units[unit];
+    }
+
+    // ------------------------------------------------------------------ the card on a server's Settings screen
+
+    function serverIdInPath() {
+        var match = window.location.pathname.match(/^\/server\/([^/]+)/);
+        return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    /** Their cards are styled-components; the only stable handle is the component name in the class list. */
+    function cardWithTitle(text) {
+        var cards = document.querySelectorAll('[class*="TitledGreyBox"][class*="StyledDiv-sc"]');
+        for (var i = 0; i < cards.length; i++) {
+            var title = cards[i].querySelector('[class*="TitledGreyBox"][class*="StyledP"]');
+            if (title && title.textContent.trim().toLowerCase().indexOf(text.toLowerCase()) === 0) {
+                return cards[i];
+            }
+        }
+        return null;
+    }
+
+    function installDeleteCard() {
+        var id = serverIdInPath();
+        if (!admin() || !id || document.getElementById('hydra-delete-card')) {
+            return;
+        }
+        buildDeleteCard(id);
+    }
+
+    /**
+     * The card, built by cloning the two cards the screen already has, so its surface and its button are
+     * theirs by construction. It needs no name of its own: the dialog reads the server's name when it opens,
+     * which is also what keeps a rename from leaving the button demanding the old one.
+     */
+    function buildDeleteCard(id) {
+        if (document.getElementById('hydra-delete-card')) {
+            return;
+        }
+        var template = cardWithTitle('Reinstall Server') || cardWithTitle('Rename Server');
+        if (!template) {
+            return;
+        }
+        var card = template.cloneNode(true);
+        card.id = 'hydra-delete-card';
+        var title = card.querySelector('[class*="TitledGreyBox"][class*="StyledP"]');
+        if (title) {
+            title.textContent = 'Delete Server';
+        }
+        var body = card.querySelector('[class*="TitledGreyBox"][class*="StyledDiv3"]') || card;
+        body.innerHTML = '';
+        var text = element('p', 'text-sm', 'This stops the server, deletes its folder and everything in it,'
+            + ' removes its schedules and everyone\'s access, and forgets it. Its backups stay unless you ask'
+            + ' for them.');
+        body.appendChild(text);
+
+        // The button is theirs: a clone of the Reinstall button carries their classes, their hover, their
+        // focus ring and their transition, and the clone has no React fiber, so our handler is the only one
+        // it answers to.
+        var row = element('div', 'mt-6 text-right');
+        var source = template.querySelector('button');
+        var button = source ? source.cloneNode(true) : document.createElement('button');
+        button.textContent = 'Delete Server';
+        button.setAttribute('type', 'button');
+        button.addEventListener('click', function () {
+            deleteServer({ id: id, after: '/' });
+        });
+        row.appendChild(button);
+        body.appendChild(row);
+
+        var link = element('p', 'text-xs text-neutral-400 mt-4');
+        var anchor = element('a', '', 'Every server on this node');
+        anchor.href = '/servers';
+        anchor.setAttribute('style', 'color:#60a5fa');
+        link.appendChild(anchor);
+        body.appendChild(link);
+
+        template.parentNode.insertBefore(card, template.nextSibling);
+    }
+
+    // ------------------------------------------------------------------ wiring
+
+    function bind() {
+        var button = document.getElementById('hydra-new-server');
+        if (button && !button.dataset.hydraBound) {
+            button.dataset.hydraBound = '1';
+            button.addEventListener('click', function (event) {
+                event.preventDefault();
+                newServer();
+            });
+        }
+        installDeleteCard();
+    }
+
+    window.hydraNewServer = newServer;
+    window.hydraDeleteServer = deleteServer;
+
+    new MutationObserver(bind).observe(document.body, { childList: true, subtree: true });
+    bind();
+    // A link to the screen this dialog replaced: /new-server sends the browser here with this on the query.
+    if (new URLSearchParams(window.location.search).has('new-server')) {
+        newServer();
+    }
+})();

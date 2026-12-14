@@ -1,0 +1,336 @@
+package net.hydra.panel;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.gson.JsonObject;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.hydra.core.Instance;
+import net.hydra.core.Permission;
+import net.hydra.core.SoftwareCatalog;
+import net.hydra.core.UserStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Creating a server and pressing install, end to end: the page, the catalogue, the background
+ * install, and what happens to access when the server goes away.
+ *
+ * <p>The provider answers and the download are local files, so the test proves the wiring rather
+ * than the internet's mood.
+ */
+class CreateServerTest {
+
+    private PanelTestKit panel;
+
+    @AfterEach
+    void stop() {
+        if (panel != null) {
+            panel.close();
+            panel = null;
+        }
+    }
+
+    /** A catalogue whose "download" is a local file standing in for a Paper jar. */
+    private SoftwareCatalog catalogue(Path root) throws Exception {
+        Path jar = root.resolve("fixture-paper.jar");
+        Files.writeString(jar, "the paper bytes");
+        String sha256 = net.hydra.core.Downloader.digest(jar, "SHA-256");
+        String versions = """
+                {"project":{"id":"paper","name":"Paper"},"versions":[
+                  {"version":{"id":"1.21.4","java":{"version":{"minimum":21},"flags":{"recommended":["-XX:+UseG1GC"]}}},
+                   "builds":[232]}]}""";
+        String builds = "[{\"id\":232,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper.jar\","
+                + "\"checksums\":{\"sha256\":\"" + sha256 + "\"},\"size\":15,\"url\":\"" + jar.toUri() + "\"}}}]";
+        return new SoftwareCatalog(url -> {
+            if (url.endsWith("/projects/paper/versions")) {
+                return versions;
+            }
+            if (url.endsWith("/versions/1.21.4/builds")) {
+                return builds;
+            }
+            throw new java.io.IOException("the test has no answer for " + url);
+        });
+    }
+
+    private PanelTestKit start(Path root) throws Exception {
+        return PanelTestKit.start(root, (instance, directory) -> new net.hydra.core.SubprocessRuntime(instance,
+                directory, CreateServerTest::standInProcess, 500), catalogue(root));
+    }
+
+    /** A runtime that exists but is never started, the way a freshly created server looks. */
+    @Test
+    void closingThePanelStopsAnInstallThatIsStillRunning(@TempDir Path root) throws Exception {
+        java.util.concurrent.CountDownLatch resolving = new java.util.concurrent.CountDownLatch(1);
+        SoftwareCatalog blocking = new SoftwareCatalog(url -> {
+            resolving.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("the provider call was interrupted", e);
+            }
+            throw new java.io.IOException("unreachable");
+        });
+        panel = PanelTestKit.start(root, (instance, directory) -> {
+            throw new java.io.IOException("no processes in this test");
+        }, blocking);
+
+        panel.createServer("survival");
+        panel.loginAsOwner();
+        HttpResponse<String> created = panel.post("/api/client/servers",
+                "{\"id\":\"installing\",\"provider\":\"paper\",\"version\":\"1.21.4\",\"memoryMb\":1024}");
+        assertEquals(201, created.statusCode(), created.body());
+        assertTrue(resolving.await(15, java.util.concurrent.TimeUnit.SECONDS), "the install must have begun");
+
+        long started = System.currentTimeMillis();
+        panel.close();
+        panel = null;
+
+        assertTrue(System.currentTimeMillis() - started < 30_000, "closing must not hang on a stuck install");
+        assertEquals(0, liveInstallThreads(),
+                "an install outlived the panel and would write into a server directory that is going away");
+    }
+
+    private static int liveInstallThreads() {
+        return (int) Thread.getAllStackTraces().keySet().stream()
+                .filter(thread -> thread.getName().startsWith("hydra-install-") && thread.isAlive())
+                .count();
+    }
+
+    private static List<String> standInProcess() {
+        String java = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java").toString();
+        return List.of(java, "-version");
+    }
+
+    private void awaitInstallFinished(String id) throws Exception {
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (System.currentTimeMillis() < deadline) {
+            JsonObject attributes = panel.json(panel.get("/api/client/servers/" + id)).getAsJsonObject("attributes");
+            if (!attributes.get("is_installing").getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("the install never finished for " + id);
+    }
+
+    @Test
+    void theNewServerScreenIsADialogOnTheServerListNow(@TempDir Path root) throws Exception {
+        panel = start(root);
+
+        HttpResponse<String> anonymous = panel.get("/new-server");
+        assertEquals(302, anonymous.statusCode(), "an old link is answered even when signed out");
+        assertEquals("/?new-server=1", anonymous.headers().firstValue("Location").orElse(""));
+
+        panel.loginAsOwner();
+        HttpResponse<String> dashboard = panel.get("/?new-server=1");
+
+        assertEquals(200, dashboard.statusCode());
+        assertTrue(dashboard.body().contains("id=\"hydra-new-server\""),
+                "the button that opens it is on the list of servers: " + dashboard.body().length() + " bytes");
+        assertTrue(dashboard.body().contains("/assets/hydra-modals.js"),
+                "and so is the dialog it opens");
+    }
+
+    @Test
+    void theCatalogueIsOnlyOfferedToAdministrators(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        UserStore.User bob = panel.users().create("bob", "bob@example.com", "another long password",
+                UserStore.Role.USER);
+        panel.grants().grant(bob.id(), "survival", Set.of(Permission.POWER));
+        panel.login("bob", "another long password");
+
+        assertEquals(403, panel.get("/api/client/software").statusCode());
+        assertEquals(403, panel.get("/api/client/software/paper/versions").statusCode());
+    }
+
+    @Test
+    void theCatalogueListsWhatCanBeInstalledAndItsVersions(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+
+        JsonObject choices = panel.json(panel.get("/api/client/software"));
+        List<String> ids = choices.getAsJsonArray("data").asList().stream()
+                .map(element -> element.getAsJsonObject().get("id").getAsString()).toList();
+        assertTrue(ids.containsAll(List.of("paper", "purpur", "vanilla", "fabric", "velocity", "folia")));
+
+        JsonObject versions = panel.json(panel.get("/api/client/software/paper/versions"));
+        assertEquals(List.of("1.21.4"), versions.getAsJsonArray("data").asList().stream()
+                .map(com.google.gson.JsonElement::getAsString).toList());
+    }
+
+    @Test
+    void aServerIsCreatedAndItsCoreIsInstalledInTheBackground(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+
+        HttpResponse<String> created = panel.post("/api/client/servers",
+                "{\"id\":\"survival\",\"name\":\"Survival\",\"provider\":\"paper\",\"version\":\"1.21.4\","
+                        + "\"memoryMb\":2048,\"cpus\":2}");
+
+        assertEquals(201, created.statusCode(), created.body());
+        JsonObject attributes = panel.json(created).getAsJsonObject("attributes");
+        assertEquals("survival", attributes.get("identifier").getAsString());
+        assertTrue(attributes.get("is_installing").getAsBoolean(), "the install must be visible while it runs");
+
+        awaitInstallFinished("survival");
+
+        Instance instance = panel.core().instances().stream().filter(i -> i.id().equals("survival"))
+                .findFirst().orElseThrow();
+        assertEquals("paper", instance.software());
+        assertEquals("1.21.4", instance.softwareVersion());
+        assertEquals("21", instance.javaVersion());
+        assertTrue(Files.exists(panel.core().instanceDirectory("survival").resolve(instance.jar())));
+        List<String> console = panel.core().runtimeFor("survival").console().tail(20);
+        assertTrue(console.stream().anyMatch(line -> line.contains("Downloading Paper 1.21.4")), console.toString());
+        assertTrue(console.stream().anyMatch(line -> line.contains("Ready")), console.toString());
+        List<String> events = panel.json(panel.get("/api/client/account/activity")).getAsJsonArray("data").asList()
+                .stream().map(element -> element.getAsJsonObject().getAsJsonObject("attributes").get("event")
+                        .getAsString()).toList();
+        assertTrue(events.contains("server:install"),
+                "the finished install must be recorded even though the request that started it is long gone: "
+                        + events);
+    }
+
+    @Test
+    void aServerCreatedThroughThePageGetsTheNextFreePort(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("lobby");
+        panel.loginAsOwner();
+
+        assertEquals(201, panel.post("/api/client/servers",
+                "{\"id\":\"survival\",\"name\":\"Survival\",\"provider\":\"paper\",\"version\":\"1.21.4\"}")
+                .statusCode());
+
+        Set<Integer> ports = new HashSet<>();
+        panel.core().instances().forEach(instance -> ports.add(instance.port()));
+        assertEquals(2, ports.size(), "two servers must not listen on the same port: " + ports);
+    }
+
+    @Test
+    void aProxyTakesThePublicPortAndThereCanOnlyBeOne(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+
+        HttpResponse<String> created = panel.post("/api/client/servers",
+                "{\"id\":\"gateway\",\"name\":\"Gateway\",\"provider\":\"velocity\",\"version\":\"1.21.4\","
+                        + "\"memoryMb\":512,\"cpus\":1}");
+
+        assertEquals(201, created.statusCode(), created.body());
+        Instance proxy = panel.core().instances().stream().filter(i -> i.id().equals("gateway"))
+                .findFirst().orElseThrow();
+        assertEquals(Instance.Role.PROXY, proxy.role());
+        assertEquals(25565, proxy.port(), "the proxy owns the port the host publishes");
+        assertEquals(Instance.Bind.ALL, proxy.bind(), "and it must be reachable");
+
+        HttpResponse<String> second = panel.post("/api/client/servers",
+                "{\"id\":\"gateway2\",\"name\":\"Gateway 2\",\"provider\":\"velocity\",\"version\":\"1.21.4\"}");
+        assertEquals(409, second.statusCode(), second.body());
+        assertTrue(panel.json(second).getAsJsonArray("errors").get(0).getAsJsonObject().get("detail")
+                .getAsString().contains("already has a proxy"));
+    }
+
+    @Test
+    void anIdentifierThatIsTakenOrUnusableIsRefused(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+
+        assertEquals(409, panel.post("/api/client/servers",
+                "{\"id\":\"survival\",\"name\":\"Again\",\"provider\":\"paper\",\"version\":\"1.21.4\"}").statusCode());
+        assertEquals(422, panel.post("/api/client/servers",
+                "{\"id\":\"../escape\",\"name\":\"Bad\",\"provider\":\"paper\",\"version\":\"1.21.4\"}").statusCode());
+        assertEquals(422, panel.post("/api/client/servers",
+                "{\"id\":\"tiny\",\"name\":\"Tiny\",\"provider\":\"paper\",\"version\":\"1.21.4\",\"memoryMb\":16}")
+                .statusCode());
+        assertEquals(1, panel.core().instances().size());
+    }
+
+    @Test
+    void aProviderThisCoreCannotServeFailsVisibly(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+
+        assertEquals(201, panel.post("/api/client/servers",
+                "{\"id\":\"survival\",\"name\":\"Survival\",\"provider\":\"bedrock\",\"version\":\"1.21\"}")
+                .statusCode());
+        awaitInstallFinished("survival");
+
+        assertTrue(panel.core().instances().get(0).software().isEmpty(), "nothing was installed");
+        List<String> console = panel.core().runtimeFor("survival").console().tail(20);
+        assertTrue(console.stream().anyMatch(line -> line.contains("install failed")), console.toString());
+    }
+
+    @Test
+    void aSubuserCannotCreateOrDeleteServers(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        UserStore.User bob = panel.users().create("bob", "bob@example.com", "another long password",
+                UserStore.Role.USER);
+        panel.grants().grant(bob.id(), "survival", Set.of(Permission.POWER, Permission.USERS));
+        panel.login("bob", "another long password");
+
+        assertEquals(403, panel.post("/api/client/servers",
+                "{\"id\":\"other\",\"name\":\"Other\",\"provider\":\"paper\",\"version\":\"1.21.4\"}").statusCode());
+        assertEquals(403, panel.send("DELETE", "/api/client/servers/survival", "", "application/json").statusCode());
+        assertTrue(Files.exists(panel.core().instanceDirectory("survival")));
+    }
+
+    @Test
+    void deletingAServerTakesItsAccessGrantsWithIt(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        UserStore.User bob = panel.users().create("bob", "bob@example.com", "another long password",
+                UserStore.Role.USER);
+        panel.grants().grant(bob.id(), "survival", Set.of(Permission.CONSOLE_READ));
+        panel.loginAsOwner();
+
+        assertEquals(204, panel.send("DELETE", "/api/client/servers/survival", "", "application/json").statusCode());
+
+        assertFalse(Files.exists(panel.core().instanceDirectory("survival")));
+        assertEquals(Set.of(), panel.grants().permissionsFor(bob.id(), "survival"),
+                "a grant must not outlive the server it pointed at");
+        assertEquals(0, panel.json(panel.get("/api/client")).getAsJsonArray("data").size());
+    }
+
+    @Test
+    void reinstallFetchesTheSameSoftwareAgain(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+        panel.post("/api/client/servers",
+                "{\"id\":\"survival\",\"name\":\"Survival\",\"provider\":\"paper\",\"version\":\"1.21.4\"}");
+        awaitInstallFinished("survival");
+        Instance installed = panel.core().instances().get(0);
+        Path jar = panel.core().instanceDirectory("survival").resolve(installed.jar());
+        Files.writeString(jar, "corrupted by hand");
+        Files.writeString(jar, "still corrupted");
+
+        assertEquals(204, panel.post("/api/client/servers/survival/settings/reinstall", "{}").statusCode());
+        awaitInstallFinished("survival");
+
+        assertEquals("the paper bytes", Files.readString(jar), "the reinstall must replace the damaged jar");
+    }
+
+    @Test
+    void reinstallingAServerTheCoreDidNotInstallIsRefused(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+
+        HttpResponse<String> response = panel.post("/api/client/servers/survival/settings/reinstall", "{}");
+
+        assertEquals(422, response.statusCode(), response.body());
+        assertTrue(panel.json(response).getAsJsonArray("errors").get(0).getAsJsonObject()
+                .get("detail").getAsString().contains("catalogue"), response.body());
+    }
+}

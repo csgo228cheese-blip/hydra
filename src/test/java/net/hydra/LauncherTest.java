@@ -1,0 +1,268 @@
+package net.hydra;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import net.hydra.core.Core;
+import net.hydra.core.CoreConfig;
+import net.hydra.core.Instance;
+import net.hydra.core.InstanceStore;
+import net.hydra.core.UserStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * What the operator sees in the hosting panel's console when the core starts. This is the only
+ * channel we have before the panel is configured, so a warning that does not appear here does
+ * not exist.
+ */
+class LauncherTest {
+
+    /** No detection in a test: asking the internet what our address is, is not a unit test's job. */
+    private static final Launcher.AddressResolver NO_ADDRESS = (configured, environment) -> "";
+
+    @Test
+    void theBannerNamesTheEnvironmentTheHostGaveUs(@TempDir Path dir) throws Exception {
+        Launcher.Boot boot = Launcher.boot(Map.of("SERVER_PORT", "25600", "SERVER_MEMORY", "4096"), dir,
+                (configured, environment) -> "203.0.113.9");
+        try {
+            String banner = String.join("\n", boot.banner());
+
+            assertTrue(banner.contains("25600"), banner);
+            assertTrue(banner.contains("4096 MB"), banner);
+            assertTrue(banner.contains("panel          : http://203.0.113.9:8080/"),
+                    "an operator needs an address they can paste, not the address the core binds: " + banner);
+            assertTrue(banner.contains("bind           : "), banner);
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void anAddressThatCannotBeFoundIsSaidRatherThanFaked(@TempDir Path dir) throws Exception {
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        try {
+            String banner = String.join("\n", boot.banner());
+
+            assertTrue(banner.contains("panel          : port 8080"), banner);
+            assertTrue(banner.contains("publicAddress"), "and it names the setting that pins it: " + banner);
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void theFirstBootWritesTheConfigurationItDecidedOn(@TempDir Path dir) throws Exception {
+        Launcher.Boot boot = Launcher.boot(Map.of("SERVER_PORT", "25600"), dir, (configured, environment) -> "");
+        String password;
+        try {
+            String banner = String.join("\n", boot.banner());
+            password = banner.lines().filter(line -> line.contains("owner password"))
+                    .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
+            assertTrue(banner.contains("wrote " + CoreConfig.CONFIG_FILE_NAME), banner);
+        } finally {
+            boot.close();
+        }
+
+        Path file = dir.resolve(CoreConfig.CONFIG_FILE_NAME);
+        assertTrue(Files.isRegularFile(file), "the panel should remember what it decided, not say it once");
+        CoreConfig written = CoreConfig.load(file, Map.of());
+        assertEquals("admin", written.owner().username());
+        assertEquals(password, written.owner().password(),
+                "including the generated password, so it is not only in a log");
+        assertEquals(25600, written.primaryPort(), "and the port the host gave us");
+    }
+
+    @Test
+    void aBootAfterTheConfigurationExistsDoesNotRewriteIt(@TempDir Path dir) throws Exception {
+        Launcher.Boot first = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        first.close();
+        Path file = dir.resolve(CoreConfig.CONFIG_FILE_NAME);
+        String before = Files.readString(file);
+
+        Launcher.Boot second = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        try {
+            assertFalse(String.join("\n", second.banner()).contains("wrote " + CoreConfig.CONFIG_FILE_NAME),
+                    "a file that exists is the operator's, and is not ours to rewrite on every boot");
+        } finally {
+            second.close();
+        }
+        assertEquals(before, Files.readString(file));
+    }
+
+    @Test
+    void credentialsThePreviousCoreShippedWithAreRefusedAndSaidSoInTheLog(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME),
+                "{\"listenPort\":20040,\"adminUser\":\"admin\",\"adminPass\":\"admin\"}");
+
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        try {
+            String banner = String.join("\n", boot.banner());
+
+            assertTrue(banner.contains("IMPORTANT"), banner);
+            assertTrue(banner.contains("shipped with"),
+                    "the operator has to learn why their old password stopped working: " + banner);
+            assertFalse(banner.contains("owner          : admin (password from"),
+                    "the shipped default is not adopted");
+            assertTrue(banner.contains("owner password : "), "and a working one is printed instead");
+            assertTrue(banner.contains("panel          : port 20040"),
+                    "the port from the previous configuration is still used");
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void aFreshInstallPrintsAnOwnerPasswordThatActuallyWorks(@TempDir Path dir) throws Exception {
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+        try {
+            String banner = String.join("\n", boot.banner());
+            String password = banner.lines()
+                    .filter(line -> line.contains("owner password"))
+                    .map(line -> line.substring(line.indexOf(':') + 1).trim())
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("no password was printed:\n" + banner));
+
+            UserStore users = new UserStore(dir.resolve("runtime").resolve("users.json"));
+            assertTrue(users.verifyCredentials("admin", password),
+                    "the password printed to the console must be the one that signs in");
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void theOwnerNamedInTheConfigurationIsTheOneThatWorks(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve(CoreConfig.CONFIG_FILE_NAME);
+        CoreConfig.load(file, Map.of())
+                .withOwner(new CoreConfig.Owner("operator", "a password from the config"))
+                .save(file);
+
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+        try {
+            assertTrue(String.join("\n", boot.banner()).contains("owner          : operator"));
+            UserStore users = new UserStore(dir.resolve("runtime").resolve("users.json"));
+            assertTrue(users.verifyCredentials("operator", "a password from the config"));
+            assertTrue(users.byUsername("operator").orElseThrow().owner());
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void aDamagedStateFileIsReportedInsteadOfHidden(@TempDir Path dir) throws IOException {
+        Files.createDirectories(dir.resolve("runtime"));
+        Files.writeString(dir.resolve("runtime").resolve("state.json"), "{ broken");
+        try {
+            Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+            try {
+                assertTrue(String.join("\n", boot.banner()).contains("WARNING"),
+                        "the operator has to learn that servers were dropped");
+            } finally {
+                boot.close();
+            }
+        } catch (IOException e) {
+            throw new AssertionError("boot should not fail on a damaged state file", e);
+        } catch (net.hydra.core.CoreException e) {
+            throw new AssertionError("boot should not fail on a damaged state file", e);
+        }
+    }
+
+    @Test
+    void autostartFailuresAreCollectedInsteadOfStoppingTheBoot(@TempDir Path dir) throws Exception {
+        // An autostart server without a jar: it must be reported, and the core must still boot.
+        new InstanceStore(dir.resolve("runtime").resolve("state.json"))
+                .put(Instance.server("survival", 25566).withAutostart(true));
+
+        Launcher.Boot boot = Launcher.boot(Map.of("SERVER_PORT", "25600"), dir, NO_ADDRESS);
+        try {
+            assertEquals(1, boot.failures().size());
+            assertTrue(boot.failures().get(0).contains("survival"), boot.failures().toString());
+        } finally {
+            boot.close();
+        }
+    }
+
+    @Test
+    void theChildJvmIsTheOneWeAreRunningOn(@TempDir Path dir) throws Exception {
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+        try {
+            assertTrue(Files.isExecutable(boot.javaExecutable()),
+                    "the host gave us a JVM; children must use it rather than downloading one: "
+                            + boot.javaExecutable());
+        } finally {
+            boot.close();
+        }
+    }
+
+    /**
+     * The host's stop command, off this process's own standard input.
+     *
+     * <p>That is how a Pterodactyl egg stops a server whose stop is {@code {"type":"command","value":"stop"}}:
+     * the daemon writes the line to the server's stdin and waits for the process to end. This core *is* that
+     * process, so a core that never reads stdin cannot be stopped - Wings then holds its power lock for ten
+     * minutes and SIGKILLs the container, and every attempt after that is refused with "another power action
+     * is currently being processed".
+     */
+    @Test
+    void theHostsStopCommandOnStdinStopsTheCoreAndEnds() throws Exception {
+        List<String> calls = new java.util.ArrayList<>();
+        java.io.BufferedReader input = new java.io.BufferedReader(new java.io.StringReader("noise\nstop\n"));
+
+        Launcher.watchForStopCommand(input, () -> calls.add("shutdown"), () -> calls.add("exit"));
+
+        assertEquals(List.of("shutdown", "exit"), calls);
+    }
+
+    @Test
+    void aLineThatIsNotTheStopCommandDoesNotEndTheCore() throws Exception {
+        List<String> calls = new java.util.ArrayList<>();
+        java.io.BufferedReader input = new java.io.BufferedReader(new java.io.StringReader("say hi\nlist\n"));
+
+        Launcher.watchForStopCommand(input, () -> calls.add("shutdown"), () -> calls.add("exit"));
+
+        assertEquals(List.of(), calls, "an ordinary console line must not end the core");
+    }
+
+    @Test
+    void aStopWhoseShutdownFailsIsStillEnded() throws Exception {
+        List<String> calls = new java.util.ArrayList<>();
+        java.io.BufferedReader input = new java.io.BufferedReader(new java.io.StringReader("stop\n"));
+
+        assertThrows(IllegalStateException.class, () -> Launcher.watchForStopCommand(input,
+                () -> {
+                    throw new IllegalStateException("the panel refused to close");
+                },
+                () -> calls.add("exit")));
+
+        assertEquals(List.of("exit"), calls, "an operator who asked for a stop has to get one");
+    }
+
+    @Test
+    void theVersionIsNotEmpty() {
+        assertTrue(Launcher.VERSION.matches("\\d+\\.\\d+\\.\\d+"), Launcher.VERSION);
+        assertTrue(!Launcher.NAME.isBlank());
+    }
+
+    @Test
+    void aSecondBootOfTheSameRootSeesTheSameServers(@TempDir Path dir) throws Exception {
+        Core first = Core.withJavaExecutable(dir, net.hydra.core.CoreConfig.load(
+                dir.resolve("hydra-config.json"), Map.of()), Launcher.javaExecutable());
+        first.create(Instance.server("survival", 25566));
+        first.close();
+
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+        try {
+            assertEquals(List.of("survival"), boot.core().instances().stream().map(Instance::id).toList());
+        } finally {
+            boot.close();
+        }
+    }
+}

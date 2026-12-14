@@ -1,0 +1,209 @@
+# HYDRA Core - architecture
+
+**Status:** stage 1 (subprocess engine). Written 2026-12-11. Supersedes the previous
+`net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken;
+that tree is kept read-only under `reference/hydra/` for ideas only.
+
+## 1. The environment we are welded to
+
+These are not preferences. Every design decision below follows from them.
+
+| Fact | Consequence |
+|---|---|
+| We run **inside a Pterodactyl (Wings) container** on Ubuntu, as the "Minecraft server" the host thinks it started. | The core is just a process to the host. It owns everything inside the container and nothing outside it. |
+| The **startup command is not ours** - it comes from the host's egg (typically `java -jar <jar>`). | The core must be a JAR that can play the role of `server.jar`. It cannot be a Go/Rust binary, and it cannot rely on custom JVM flags. |
+| Wings marks the server **running when the container starts** and **offline when our process exits**. On exit the panel kills the whole container. | The core is the single lifeline. Children can never outlive it, and we never need to fake a Minecraft boot banner. |
+| The host's JVM flags (`-Xmx…`) apply to the **core JVM**, not to children. | The core's own heap must stay tiny; every child gets its own JVM with its own `-Xmx` and `-XX:ActiveProcessorCount`. |
+| **No root**, no Docker, no systemd, no `apt`. | Only portable artefacts: a JAR, downloadable JRE tarballs, plain files. No native libraries that need installation. **One carve-out:** local database mode runs MariaDB's own `bintar`, which is built against the `libcrypt.so.1` and `libsystemd.so.0` the Pterodactyl base image already ships - nothing is added to the image. (MySQL 8.4's tarball would not qualify: it also needs `libaio.so.1` and `libnuma.so.1` shipped by hand.) |
+| RAM/CPU/disk are a **shared cgroup quota** across core + all children. | The core enforces its own per-instance limits and disk quota accounting; it must never assume it is alone. |
+| The panel's server volume is our working directory. | All state lives under the volume; nothing important outside it. |
+| Only **ports allocated by the host** are reachable from the internet. Extra allocations do not appear in the environment. | The primary allocation comes from `SERVER_PORT`; the full list of purchased ports is operator-declared in `hydra-config.json`. |
+
+## 2. Shape of the solution
+
+- One JAR, launched by the host egg, acting as the "Minecraft server".
+- It runs **N child Minecraft servers as subprocesses** under `instances/<id>/`.
+- **The JAR is the product: it serves its own web panel and its own API.** The assets live
+  inside the jar and are served by the JDK's HTTP server - no PHP, no database server, no second
+  process to install. Open the panel port, log in, create servers.
+- The single public port is served by a **Velocity proxy child**; backends listen on
+  `127.0.0.1`. A child may instead bind `0.0.0.0:<port>` directly when the operator has
+  bought an extra port for it.
+- The API is **Wings-shaped** (`docs/API_CONTRACT.md`) and authenticated either by a panel user
+  session (our own UI) or by a node token (an external Pterodactyl panel). That is deliberate: it
+  makes the adapted panel in `panel/` an *option* for operators who already run one, never a
+  dependency of the product.
+- Engine boundary: everything process-related sits behind `ServerRuntime`. Stage 1 ships
+  `SubprocessRuntime`. A future hosted environment that forbids subprocesses gets a second
+  engine behind the same boundary.
+
+## 3. Stack, and why
+
+| Choice | Reason |
+|---|---|
+| Java 17 bytecode (`--release 17`) | The floor is the host egg's JVM. Java 25 is used to build; 17 keeps every current yolks image working. |
+| `com.sun.net.httpserver` (JDK) | HTTP with zero dependencies; trivially portable. |
+| Java-WebSocket 1.6.0 | One small jar, no transitive dependencies, for the console/stats websocket. |
+| Gson 2.11.0 | JSON for API, state and every generated config; small, stable, record support. |
+| MariaDB Connector/J 3.4.1 | Speaks the MySQL wire protocol, so it reaches MySQL and MariaDB alike, and it is **LGPL-2.1** - redistributable inside a product, unlike Oracle's Connector/J, which is GPL-2.0 with a FOSS exception that does not cover a commercial build. Its `jna` transitive dependency (five megabytes of native dispatch binaries for nine platforms, for a Unix-socket transport this core never uses) is excluded. |
+| JSON state files, not SQLite | State is a handful of instances. Atomic writes give the durability a database would, without a native library to extract or trust. |
+| ZIP via `java.util.zip` | Backups and archives with no dependency and no shelling out to `tar`/`zip`. |
+| Downloadable Temurin JRE | Instances need Java 8/17/21/25; the host image ships one. Verified SHA-256 downloads into the volume cover the rest, without root - once per version, however many requests ask for it at the same time, and never because somebody merely opened a screen. It is fetched where a download is expected and visible: during an install, or when an operator chooses that version on the startup screen. Starting a server asks for it too, as the last resort, and that is the only request that may wait for one. |
+| SHA-256 verified downloads | Every jar/JRE we fetch from the internet (Paper, Velocity, Adoptium) is checksummed before it is used. A corrupted or swapped artefact must fail loudly. |
+| MariaDB 11.4 LTS `bintar` (local database mode) | The second implementation of `MySqlAdmin`: a database server the core provisions into its own volume and supervises, for an installation with no MySQL host. Fetched from `archive.mariadb.org` against the SHA-256 published beside it, x86_64 only, started on the first database rather than at boot, stopped when the core closes. |
+
+## 4. Layout inside the volume
+
+```
+<volume>/                       the panel's server directory = our working directory
+  server.jar                    the core itself, named as the host egg expects
+  hydra-config.json             core config: listen port, node token, panel url, owned ports
+  runtime/
+    state.json                  instances, atomic write, per-entry recovery
+    logs/core.log               core log (also mirrored to stdout for the host panel)
+    jre/<major>/                portable JREs, checksum-verified
+    db/                         local database mode: 11.4.14/ (the MariaDB bintar), data/, the socket, pid and log
+    databases.json              the MySQL databases this core allocated, passwords sealed
+    users.json, grants.json, invites.json, activity.jsonl, api-keys.json
+  instances/<id>/               a real Minecraft server directory (jar, world/, plugins/)
+  proxy/                        velocity.jar, velocity.toml, forwarding secret
+```
+
+`<id>` is the folder name for a server this core creates. A server taken over from the previous core
+keeps the folder it already had (`instances/<folder>/`, with the id derived from it), which is why the
+instance record carries the folder separately from the id - `ServerLayout`, the file manager, backups
+and the runtime all resolve a server through that one field.
+
+The previous core's `servers/` folder is read as well, and a folder is looked for there when it is not
+under `instances/`: taking over a volume must not require renaming somebody's world folders first.
+
+Path safety rules (every one of them is enforced by a test):
+
+- An instance id is `[a-z0-9][a-z0-9_-]{0,35}` and nothing else - it names a directory.
+- The folder an instance lives in is validated as one path element (no separators, no `.` or `..`),
+  so an adopted server cannot point outside `instances/` either.
+- A jar name may not contain a separator, so it cannot point outside its instance directory.
+- Every path arriving from the panel's file API is resolved and verified to stay inside
+  that instance's root, symlinks included.
+
+## 5. Process and lifecycle model
+
+- One JVM per instance: `java -Xms… -Xmx<instance>M -XX:ActiveProcessorCount=<cpus> … -jar <jar> nogui`.
+- Started in its own **process group**; stop/kill signals the whole group so no child of a
+  child is left behind. `ProcessHandle.descendants()` is the fallback.
+- stdout and stderr are pumped into a per-instance ring buffer and to subscribers (console
+  websocket, log file). Console input goes to the process's stdin.
+- States: `offline → starting → running → stopping → offline`. `running` means the JVM is
+  alive and has not exited - deliberately not gated on parsing a log line, because that is
+  how the host judges us.
+- Stop is graceful first: `stop` on stdin → wait → SIGTERM → SIGKILL.
+- The state follows the *process*, never the pipe. A run ends when the process this core started exits - not
+  when the last writer of its output lets go. A grandchild that inherits that output (a wrapper script, a
+  launcher that execs the real server, something a mod spawns) keeps the pipe open after the server itself is
+  gone, and reading the output to its end as the end of the run would leave the panel calling a dead server
+  `stopping` - and refusing to start it - for as long as that other process lives. Output is drained by a
+  separate, patient thread; the process is what decides.
+- The grace is the same ten minutes Wings gives a container: a stop is a request to save and shut down, and a
+  world cut mid-save is damaged (a save of a just-generated tiny world was measured at fifteen seconds).
+  Impatience is answered by `kill`, not by a short window, and the servers are stopped *together* rather than
+  in turn so that the host's own window covers all of them at once.
+- The same is true one level up. The core itself is asked to stop the way the host asks any server - a
+  `stop` line on *its own* stdin (the egg's `process_configuration.stop`), or a signal - and it then asks
+  every server it started to stop before it ends. Nothing it started is SIGKILLed on a normal stop, and a
+  server taken over from a previous core is left running, because it is not this core's to end.
+- Crash restart: bounded exponential backoff, counter reset only after a stable uptime.
+  A crash loop must not become a fork bomb.
+- Every running server leaves `.running_pid` in its own directory and removes it when it exits.
+  That file is the contract that makes a **core update** possible without restarting anybody: a new
+  core finds the process by pid, verifies it is alive and is Java, reads its console from
+  `logs/latest.log` (which the server writes anyway) and sends its commands over RCON. The pipe a
+  child was started with cannot be inherited, and this is said out loud rather than faked: without
+  RCON an adopted server cannot be commanded, only signalled.
+- `POST /api/client/system/update` performs the handover: the new jar is proven to start
+  (`--version`) before anything changes, the panel port is released, the new core binds it and
+  adopts the running servers, and the **old process stays alive** as the container's keeper - it
+  drains its children's pipes for ever (a closed pipe would kill them) and never stops a server it
+  handed over. The container dies with its main process, so nothing here may exit.
+- Local database mode adds one more child, and it obeys the same rules: `mariadbd` is started by the
+  first database request (never at boot), stops on `mariadb-admin shutdown` when the core closes, and
+  writes a pid file of its own so the successor core in a hot update adopts it instead of starting a
+  second one on the same port. An idle installation never pays for it.
+
+## 6. Security
+
+- **The panel has its own users**, stored in `runtime/users.json`: PBKDF2-HMAC-SHA256 with a
+  random salt, never plaintext. On first boot, when no user exists, the core creates `admin` with
+  a generated password and prints it to the console the host shows; the operator changes it in
+  the panel.
+- A login returns a bearer token, kept in `sessionStorage` by the panel and sent on every
+  request. No cookies means no CSRF surface; every state-changing route requires the token.
+- The daemon API additionally accepts a **node token** (`Authorization: Bearer <node token>`), so
+  an external Pterodactyl panel can act as an administrator (`POST /api/update` persists it).
+- File downloads/uploads use signed, expiring URLs, the way Wings does.
+- Taking over a volume with no `hydra-config.json` reads the previous core's `config.json` for the
+  panel's address and owner account. A stock password (`admin`) or one shorter than eight characters is
+  refused and a fresh account is minted instead; the adopted password is hashed into
+  `runtime/users.json` and is never copied anywhere else.- Websocket auth is a JWT (HS256, panel secret) carrying `server_uuid`, `user_uuid` and
+  permission claims; `exp` and the server uuid are both validated.
+- Tokens and panel secrets never reach the log.
+- Disk quota is enforced on write, counted per instance; a backup temporarily counts toward
+  the quota that produced it.
+
+## 7. The network
+
+The host publishes **one** game port, so exactly one process may own it: the proxy.
+
+- A server created from Velocity or BungeeCord becomes the proxy: it binds `0.0.0.0:<public port>`
+  and there is only ever one, because a second would fight the first for that port.
+- Every other server binds `127.0.0.1:<internal port>`. They are reachable only through the proxy,
+  which is both the design and a security property: nobody can skip the proxy by connecting to a
+  backend directly, because no backend listens on an interface the host publishes.
+- `velocity.toml` (or BungeeCord's `config.yml`) is written from the core's own list of servers **each time the proxy starts**.
+  A proxy configured yesterday is a server that exists and cannot be reached. A server created
+  after the last start is therefore reachable after the next proxy start, and the operator does not
+  maintain a second list by hand.
+- Backends are configured for Velocity's modern forwarding with a secret created once and reused.
+  A backend configuration the operator has already tuned is never overwritten - taking over a file
+  someone edited is worse than leaving it as they left it.
+- An operator who bought extra ports declares them (`ownedPorts`); such a server may bind `0.0.0.0`
+  and be reached directly.
+
+## 8. Non-goals for stage 1
+
+Bedrock, Docker/OCI isolation per server, SFTP, egg install scripts, server transfers, multi-node
+clustering, Windows as a runtime host (the code stays portable; the deployment target is Linux).
+
+Per-server MySQL databases used to be on this list. They are wired now, and there are two ways to have
+them: point the core at a MySQL/MariaDB host an operator runs (`database.host`), or let it provision and
+supervise a MariaDB of its own (`database.mode = "local"`). Both are the same panel screen, the same
+statements and the same `DATABASES` permission (see `docs/SOFTWARE.md`).
+
+## 9. Risks we are not pretending away
+
+- The host may consider subprocess fan-out a violation of its terms. That is the operator's
+  call, not a technical one.
+- Extra allocations are invisible to the container, so purchased ports must be declared by
+  hand. The core validates that each declared port is actually bound by a child.
+- One container's worth of CPU/RAM is the hard ceiling for everything running inside it,
+  proxy included.
+- Stage 2 (a host that forbids subprocesses) needs a different engine behind the same
+  control plane: several worlds inside one JVM process. Nothing in the API layer assumes
+  processes, so the interface survives; the engine does not.
+
+## 10. Updating the core itself, hot
+
+The hosting panel stops the container when its main process exits, and every Minecraft server is a
+child of that process. So a core update is a **handover**, not a restart:
+
+1. the operator drops the new jar into the volume and calls `POST /api/client/system/update`
+   with `{"file": "...", "confirmed": true}`;
+2. the running core proves the jar works by starting it (`--version`) and refuses, with the reason,
+   anything that is not a core, does not run, or is the build already running;
+3. the panel listener is stopped - that is the only downtime, seconds;
+4. the new core starts, adopts the running servers by their pid files, and binds the same port, then
+   writes the handover token to `runtime/.takeover-ready`;
+5. the old core stops listening for ever, marks every server `released` so a later `stop`/`close`
+   cannot reach it, and **stays alive**: it drains the pipes of its children (a closed pipe kills
+   them) and does nothing else. Its main thread would otherwise return the moment Jetty stops, which
+   would end the process and take the container with it - hence the keeper thread, which is the whole
+   reason the handover can be hot at all.

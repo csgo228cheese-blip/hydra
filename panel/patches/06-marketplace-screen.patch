@@ -1,0 +1,266 @@
+diff --git a/resources/scripts/api/server/marketplace/installMarketplaceProject.ts b/resources/scripts/api/server/marketplace/installMarketplaceProject.ts
+new file mode 100644
+index 0000000..aed739b
+--- /dev/null
++++ b/resources/scripts/api/server/marketplace/installMarketplaceProject.ts
+@@ -0,0 +1,16 @@
++import http from '@/api/http';
++import { MarketplaceSource } from '@/api/server/marketplace/searchMarketplace';
++
++export default async (uuid: string, projectId: string, source: MarketplaceSource): Promise<string> => {
++    const { data } = await http.post(
++        `/api/client/servers/${uuid}/marketplace/install`,
++        { projectId, source },
++        {
++            // The file is fetched from the provider and written into the server directory.
++            timeout: 300000,
++            timeoutErrorMessage: 'The download is still running; it will appear in the file manager when it ends.',
++        }
++    );
++
++    return data.status as string;
++};
+diff --git a/resources/scripts/api/server/marketplace/searchMarketplace.ts b/resources/scripts/api/server/marketplace/searchMarketplace.ts
+new file mode 100644
+index 0000000..e5296ae
+--- /dev/null
++++ b/resources/scripts/api/server/marketplace/searchMarketplace.ts
+@@ -0,0 +1,25 @@
++import http from '@/api/http';
++
++export type MarketplaceSource = 'modrinth' | 'curseforge';
++
++export interface MarketplaceProject {
++    id: string;
++    slug: string;
++    title: string;
++    description: string;
++    author: string;
++    icon: string;
++    downloads: number;
++    type: string;
++}
++
++export default async (uuid: string, source: MarketplaceSource, query: string): Promise<MarketplaceProject[]> => {
++    const { data } = await http.get(`/api/client/servers/${uuid}/marketplace/search`, {
++        params: { source, q: query },
++        // The catalogue is a live third-party API: a slow search is normal, not a broken one.
++        timeout: 60000,
++        timeoutErrorMessage: 'The catalogue took too long to answer. A search can take a while; try again.',
++    });
++
++    return (data.data || []) as MarketplaceProject[];
++};
+diff --git a/resources/scripts/components/server/marketplace/MarketplaceContainer.tsx b/resources/scripts/components/server/marketplace/MarketplaceContainer.tsx
+new file mode 100644
+index 0000000..bc9b015
+--- /dev/null
++++ b/resources/scripts/components/server/marketplace/MarketplaceContainer.tsx
+@@ -0,0 +1,125 @@
++import React, { useState } from 'react';
++import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
++import { faBoxOpen, faSearch } from '@fortawesome/free-solid-svg-icons';
++import tw from 'twin.macro';
++import ServerContentBlock from '@/components/elements/ServerContentBlock';
++import ContentBox from '@/components/elements/ContentBox';
++import Button from '@/components/elements/Button';
++import Input from '@/components/elements/Input';
++import Select from '@/components/elements/Select';
++import Spinner from '@/components/elements/Spinner';
++import FlashMessageRender from '@/components/FlashMessageRender';
++import MarketplaceResultRow from '@/components/server/marketplace/MarketplaceResultRow';
++import useFlash from '@/plugins/useFlash';
++import { ServerContext } from '@/state/server';
++import searchMarketplace, { MarketplaceProject, MarketplaceSource } from '@/api/server/marketplace/searchMarketplace';
++import installMarketplaceProject from '@/api/server/marketplace/installMarketplaceProject';
++
++export default () => {
++    const uuid = ServerContext.useStoreState((state) => state.server.data!.uuid);
++    const { clearFlashes, clearAndAddHttpError, addFlash } = useFlash();
++
++    const [term, setTerm] = useState('');
++    const [source, setSource] = useState<MarketplaceSource>('modrinth');
++    const [projects, setProjects] = useState<MarketplaceProject[] | null>(null);
++    const [searching, setSearching] = useState(false);
++    const [installing, setInstalling] = useState<string | null>(null);
++
++    const submit = (event: React.FormEvent<HTMLFormElement>) => {
++        event.preventDefault();
++        clearFlashes('server:marketplace');
++        setSearching(true);
++
++        searchMarketplace(uuid, source, term)
++            .then((items) => setProjects(items))
++            .catch((error) => {
++                console.error(error);
++                setProjects(null);
++                clearAndAddHttpError({ key: 'server:marketplace', error });
++            })
++            .then(() => setSearching(false));
++    };
++
++    const install = (project: MarketplaceProject) => {
++        clearFlashes('server:marketplace');
++        setInstalling(project.id);
++
++        installMarketplaceProject(uuid, project.id, source)
++            .then((status) =>
++                addFlash({ key: 'server:marketplace', type: 'success', title: 'Installed', message: status })
++            )
++            .catch((error) => {
++                console.error(error);
++                clearAndAddHttpError({ key: 'server:marketplace', error });
++            })
++            .then(() => setInstalling(null));
++    };
++
++    return (
++        <ServerContentBlock title={'Plugins & mods'}>
++            <FlashMessageRender byKey={'server:marketplace'} css={tw`mb-4`} />
++            <ContentBox title={'Search the catalogue'}>
++                <form css={tw`md:flex`} onSubmit={submit}>
++                    <div css={tw`flex-1`}>
++                        <Input
++                            value={term}
++                            onChange={(event) => setTerm(event.currentTarget.value)}
++                            placeholder={'Search plugins and mods'}
++                        />
++                    </div>
++                    <div css={tw`mt-4 md:mt-0 md:ml-4 md:w-48`}>
++                        <Select
++                            value={source}
++                            onChange={(event) => setSource(event.currentTarget.value as MarketplaceSource)}
++                        >
++                            <option value={'modrinth'}>Modrinth</option>
++                            <option value={'curseforge'}>CurseForge</option>
++                        </Select>
++                    </div>
++                    <div css={tw`mt-4 md:mt-0 md:ml-4`}>
++                        <Button type={'submit'} isLoading={searching} css={tw`w-full`}>
++                            <FontAwesomeIcon icon={faSearch} css={tw`mr-2`} />
++                            Search
++                        </Button>
++                    </div>
++                </form>
++                <p css={tw`mt-2 text-xs text-neutral-300`}>
++                    The catalogue is asked live, and only what fits this server comes back. Installing writes the file
++                    where this server reads it; restart the server to load it.
++                </p>
++            </ContentBox>
++            {searching ? (
++                <div css={tw`mt-6`}>
++                    <Spinner centered size={Spinner.Size.LARGE} />
++                    <p css={tw`text-center text-sm text-neutral-300`}>
++                        The catalogue is being asked. A search can take a few seconds.
++                    </p>
++                </div>
++            ) : (
++                <div css={tw`mt-6`}>
++                    {projects === null ? (
++                        <p css={tw`text-center text-sm text-neutral-300`}>
++                            Search for a plugin or a mod to install on this server.
++                        </p>
++                    ) : !projects.length ? (
++                        <p css={tw`text-center text-sm text-neutral-300`}>
++                            <FontAwesomeIcon icon={faBoxOpen} css={tw`mr-2`} />
++                            It looks like the catalogue has nothing matching that for this server.
++                        </p>
++                    ) : (
++                        projects.map((project, index) => (
++                            <MarketplaceResultRow
++                                key={project.id}
++                                project={project}
++                                css={index > 0 ? tw`mt-2` : undefined}
++                                isInstalling={installing === project.id}
++                                isDisabled={!!installing && installing !== project.id}
++                                onInstall={install}
++                            />
++                        ))
++                    )}
++                </div>
++            )}
++        </ServerContentBlock>
++    );
++};
+diff --git a/resources/scripts/components/server/marketplace/MarketplaceResultRow.tsx b/resources/scripts/components/server/marketplace/MarketplaceResultRow.tsx
+new file mode 100644
+index 0000000..807f32d
+--- /dev/null
++++ b/resources/scripts/components/server/marketplace/MarketplaceResultRow.tsx
+@@ -0,0 +1,51 @@
++import React from 'react';
++import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
++import { faPuzzlePiece } from '@fortawesome/free-solid-svg-icons';
++import tw from 'twin.macro';
++import Button from '@/components/elements/Button';
++import Can from '@/components/elements/Can';
++import GreyRowBox from '@/components/elements/GreyRowBox';
++import { MarketplaceProject } from '@/api/server/marketplace/searchMarketplace';
++
++interface Props {
++    project: MarketplaceProject;
++    className?: string;
++    isInstalling: boolean;
++    isDisabled: boolean;
++    onInstall: (project: MarketplaceProject) => void;
++}
++
++export default ({ project, className, isInstalling, isDisabled, onInstall }: Props) => (
++    <GreyRowBox css={tw`flex-wrap md:flex-nowrap items-center`} className={className}>
++        <div css={tw`flex items-center w-full md:flex-1`}>
++            <div css={tw`flex-none w-10 h-10 mr-4 rounded overflow-hidden bg-neutral-500`}>
++                {project.icon ? (
++                    <img css={tw`w-full h-full`} src={project.icon} alt={''} />
++                ) : (
++                    <div css={tw`flex items-center justify-center w-full h-full`}>
++                        <FontAwesomeIcon icon={faPuzzlePiece} css={tw`text-neutral-300`} />
++                    </div>
++                )}
++            </div>
++            <div css={tw`flex flex-col overflow-hidden`}>
++                <p css={tw`text-sm break-words truncate`}>{project.title}</p>
++                <p css={tw`mt-1 text-xs text-neutral-400 truncate`}>
++                    by {project.author} &middot; {project.downloads.toLocaleString()} downloads
++                </p>
++                <p css={tw`mt-1 text-xs text-neutral-300 line-clamp-2`}>{project.description}</p>
++            </div>
++        </div>
++        <Can action={'file.update'}>
++            <div css={tw`flex-none mt-4 md:mt-0 md:ml-6`}>
++                <Button
++                    size={'small'}
++                    isLoading={isInstalling}
++                    disabled={isDisabled}
++                    onClick={() => onInstall(project)}
++                >
++                    Install
++                </Button>
++            </div>
++        </Can>
++    </GreyRowBox>
++);
+diff --git a/resources/scripts/routers/routes.ts b/resources/scripts/routers/routes.ts
+index 8fba642..daa88d1 100644
+--- a/resources/scripts/routers/routes.ts
++++ b/resources/scripts/routers/routes.ts
+@@ -4,6 +4,7 @@ import DatabasesContainer from '@/components/server/databases/DatabasesContainer
+ import ScheduleContainer from '@/components/server/schedules/ScheduleContainer';
+ import UsersContainer from '@/components/server/users/UsersContainer';
+ import BackupContainer from '@/components/server/backups/BackupContainer';
++import MarketplaceContainer from '@/components/server/marketplace/MarketplaceContainer';
+ import NetworkContainer from '@/components/server/network/NetworkContainer';
+ import StartupContainer from '@/components/server/startup/StartupContainer';
+ import FileManagerContainer from '@/components/server/files/FileManagerContainer';
+@@ -116,6 +117,12 @@ export default {
+             name: 'Backups',
+             component: BackupContainer,
+         },
++        {
++            path: '/marketplace',
++            permission: 'file.update',
++            name: 'Plugins & mods',
++            component: MarketplaceContainer,
++        },
+         {
+             path: '/network',
+             permission: 'allocation.*',

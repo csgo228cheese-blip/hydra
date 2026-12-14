@@ -1,0 +1,43 @@
+diff --git a/resources/views/admin/servers/new.blade.php b/resources/views/admin/servers/new.blade.php
+index 4198634..60d9b23 100644
+--- a/resources/views/admin/servers/new.blade.php
++++ b/resources/views/admin/servers/new.blade.php
+@@ -290,9 +290,11 @@
+ 
+                 <div class="box-body row">
+                     <div class="form-group col-xs-12">
+-                        <label for="pStartup">Startup Command</label>
+-                        <input type="text" id="pStartup" name="startup" value="{{ old('startup') }}" class="form-control" />
+-                        <p class="small text-muted no-margin">The following data substitutes are available for the startup command: <code>@{{SERVER_MEMORY}}</code>, <code>@{{SERVER_IP}}</code>, and <code>@{{SERVER_PORT}}</code>. They will be replaced with the allocated memory, server IP, and server port respectively.</p>
++                        <div style="display: none;">
++                            <label for="pStartup">Startup Command</label>
++                            <input type="text" id="pStartup" name="startup" value="{{ old('startup') }}" class="form-control" />
++                        </div>
++                        <p class="small text-muted no-margin">The startup command is taken from the selected Egg and owned by the host; it is not edited here. HYDRA Core builds each instance&rsquo;s command line from its own memory, CPU and jar settings.</p>
+                     </div>
+                 </div>
+ 
+diff --git a/resources/views/admin/servers/view/startup.blade.php b/resources/views/admin/servers/view/startup.blade.php
+index f213b19..6f05fa6 100644
+--- a/resources/views/admin/servers/view/startup.blade.php
++++ b/resources/views/admin/servers/view/startup.blade.php
+@@ -21,12 +21,15 @@
+         <div class="col-xs-12">
+             <div class="box box-primary">
+                 <div class="box-header with-border">
+-                    <h3 class="box-title">Startup Command Modification</h3>
++                    <h3 class="box-title">Startup Command</h3>
+                 </div>
+                 <div class="box-body">
+-                    <label for="pStartup" class="form-label">Startup Command</label>
+-                    <input id="pStartup" name="startup" class="form-control" type="text" value="{{ old('startup', $server->startup) }}" />
+-                    <p class="small text-muted">Edit your server's startup command here. The following variables are available by default: <code>@{{SERVER_MEMORY}}</code>, <code>@{{SERVER_IP}}</code>, and <code>@{{SERVER_PORT}}</code>.</p>
++                    <p class="small text-muted">
++                        The invocation belongs to the host egg and cannot be edited here. HYDRA Core builds each
++                        instance&rsquo;s command line from its own memory, CPU and jar settings.
++                    </p>
++                    <label for="pStartup" class="form-label">Current Invocation</label>
++                    <input id="pStartup" name="startup" class="form-control" type="text" value="{{ old('startup', $server->startup) }}" readonly />
+                 </div>
+                 <div class="box-body">
+                     <label for="pDefaultStartupCommand" class="form-label">Default Service Start Command</label>

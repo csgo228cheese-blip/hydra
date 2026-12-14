@@ -1,0 +1,59 @@
+# Anything that belongs to one installation, never to the project.
+# Configs carry the owner's password and the database credentials; the runtime state carries
+# servers, sessions, API key digests, backups and logs. None of it may be published.
+
+# Configuration and secrets
+hydra-config.json
+config.json
+.env
+.env.*
+*.secret
+*.key
+*.pem
+*.p12
+api-keys.json
+users.json
+tokens.json
+sessions.json
+invites.json
+grants.json
+activity.jsonl
+
+# Runtime state the core writes
+runtime/
+data/
+logs/
+backups/
+instances/
+servers/
+.running_pid
+*.pid
+state.json
+
+# Build output, packaged cores, and files produced while debugging one
+target/
+*.class
+*.jar
+!pom.xml
+*.jfr
+*.hprof
+*-threads*.txt
+live-*.log
+panel-cookies*.txt
+csrf.txt
+
+# A local panel stand and its scratch space
+.run/
+stand/
+
+# Reference checkouts, kept for reading the platform's behaviour. Not this project's to publish.
+reference/
+panel/work/
+panel/assets-backup/
+
+# Editor and operating system noise
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

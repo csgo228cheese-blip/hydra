@@ -1,0 +1,562 @@
+package net.hydra;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.hydra.core.ActivityLog;
+import net.hydra.core.ApiKeys;
+import net.hydra.core.Authorizer;
+import net.hydra.core.Backups;
+import net.hydra.core.Core;
+import net.hydra.core.CoreConfig;
+import net.hydra.core.CoreException;
+import net.hydra.core.SoftwareCatalog;
+import net.hydra.core.GrantStore;
+import net.hydra.core.InviteStore;
+import net.hydra.core.Modpacks;
+import net.hydra.core.PanelTokens;
+import net.hydra.core.PublicAddress;
+import net.hydra.core.UserStore;
+import net.hydra.core.JavaRuntimes;
+import net.hydra.core.Scheduler;
+import net.hydra.core.Schedules;
+import net.hydra.panel.PanelServer;
+import net.hydra.panel.PanelServlet;
+import net.hydra.panel.WebAssets;
+
+/**
+ * The entry point the hosting egg starts.
+ *
+ * <p>This class exists because of one fact: the startup command inside the container belongs to the
+ * hosting panel, not to us. Whatever the egg says - {@code java -jar server.jar} in the common case
+ * - is what runs, so this jar has to be the Minecraft server from the host's point of view, take
+ * its port and memory from the environment the host provides, and then keep every real server alive
+ * until this process ends.
+ *
+ * <p>It is also the whole product: one jar that serves the web panel and runs the servers.
+ */
+public final class Launcher {
+
+    public static final String NAME = "HYDRA Core";
+    public static final String VERSION = "1.0.0";
+
+    /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
+    public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
+
+    private Launcher() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0 && ("--version".equals(args[0]) || "-v".equals(args[0]))) {
+            System.out.println(NAME + " " + VERSION);
+            return;
+        }
+        if (args.length > 0 && ("--help".equals(args[0]) || "-h".equals(args[0]))) {
+            System.out.println(NAME + " " + VERSION);
+            System.out.println("Run with no arguments inside the hosting container.");
+            System.out.println("Configuration comes from the environment the host sets");
+            System.out.println("(SERVER_PORT, SERVER_MEMORY) and from " + CoreConfig.CONFIG_FILE_NAME + ".");
+            return;
+        }
+
+        Path root = Path.of("").toAbsolutePath().normalize();
+        String takeover = System.getenv(net.hydra.core.HotUpdate.TAKEOVER_KEY);
+        boolean takingOver = takeover != null && !takeover.isBlank();
+        // Everything that references the running core is held in one place, so that a core which has handed
+        // its servers over can let go of all of it: a keeper then costs a quiet JVM rather than a whole panel.
+        java.util.concurrent.atomic.AtomicReference<Boot> bootRef =
+                new java.util.concurrent.atomic.AtomicReference<>(boot(System.getenv(), root));
+        // One shutdown, whichever asked for it first: the host's stop command on this process's stdin, or a
+        // signal. Without the guard a stop command would close everything and then the JVM's own hook would do
+        // the same work a second time.
+        java.util.concurrent.atomic.AtomicBoolean stopping = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable shutdown = () -> {
+            if (!stopping.compareAndSet(false, true)) {
+                return;
+            }
+            Boot held = bootRef.get();
+            if (held == null) {
+                return;
+            }
+            try {
+                held.close();
+            } catch (RuntimeException e) {
+                // Still end: a shutdown that stopped half-way is not a reason to hang around holding the port.
+                System.out.println("[hydra] the shutdown did not finish cleanly: " + e.getMessage());
+            }
+        };
+        Runtime.getRuntime().addShutdownHook(new Thread(shutdown, "hydra-shutdown"));
+        bootRef.get().panel().onCoreUpdate(updaterFor(bootRef, root));
+        try {
+            bootRef.get().panel().start();
+        } catch (Exception e) {
+            // A handover that could not bind the port has to be reported to the core that is still waiting for
+            // it, or that core would sit in front of a panel that never comes back.
+            if (takingOver) {
+                System.out.println("[hydra] this core could not take the panel over: " + e.getMessage());
+            }
+            throw e;
+        }
+        if (takingOver) {
+            System.out.println("[hydra] took the panel over; the previous core keeps the container alive");
+            net.hydra.core.HotUpdate.announceReady(root, takeover);
+        }
+        for (String line : bootRef.get().banner()) {
+            System.out.println(line);
+        }
+        for (String failure : bootRef.get().failures()) {
+            System.out.println("[hydra] autostart failed: " + failure);
+        }
+        for (String adopted : bootRef.get().adopted()) {
+            System.out.println("[hydra] took over a running server: " + adopted);
+        }
+        System.out.println("[hydra] ready. Servers stay up until this process exits.");
+        watchConsole(shutdown);
+        bootRef.get().panel().join();
+    }
+
+    /**
+     * Watches this process's own standard input for the host's stop command.
+     *
+     * <p>A Pterodactyl egg ends a server in one of two ways: a signal, or a command written to the server's
+     * standard input - {@code process_configuration.stop = {"type":"command","value":"stop"}}. This core *is*
+     * the "Minecraft server" inside the container, so that command arrives here. A core that does not read it
+     * cannot be stopped: Wings marks the server stopping, holds its power lock for ten minutes waiting for a
+     * process that will never end, and refuses every further attempt with "another power action is currently
+     * being processed" - the hosting panel's Stop then only appears to work after a kill.
+     */
+    private static void watchConsole(Runnable shutdown) {
+        Thread worker = new Thread(() -> {
+            try (java.io.BufferedReader console = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))) {
+                watchForStopCommand(console, shutdown, () -> System.exit(0));
+            } catch (IOException e) {
+                // Standard input ended with the container: there is nothing left to read and nothing to do.
+            }
+        }, "hydra-console-input");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * The host's stop command, read line by line off this process's standard input.
+     *
+     * <p>{@code stop} is what the egg sends, and an operator who types on the hosting console types the same
+     * handful of words; anything else is echoed back with a hint rather than swallowed, because silence reads
+     * as "this core is broken". The caller ends the process after {@code shutdown} has run.
+     */
+    static void watchForStopCommand(java.io.BufferedReader input, Runnable shutdown, Runnable exit)
+            throws IOException {
+        String line;
+        while ((line = input.readLine()) != null) {
+            String command = line.trim();
+            if (STOP_COMMANDS.contains(command.toLowerCase(java.util.Locale.ROOT))) {
+                System.out.println("[hydra] the host asked this core to stop: stopping every server, then ending");
+                System.out.flush();
+                try {
+                    shutdown.run();
+                } finally {
+                    // Ending the process is unconditional: an operator who asked for a stop has to get one.
+                    exit.run();
+                }
+                return;
+            }
+            if (!command.isEmpty()) {
+                System.out.println("[hydra] ignored console input <" + command + ">; this core ends on <stop>");
+            }
+        }
+    }
+
+    /** The stop command an egg sends, plus the everyday ways an operator types the same thing. */
+    private static final java.util.Set<String> STOP_COMMANDS = java.util.Set.of("stop", "end", "exit", "quit");
+
+    /**
+     * Replacing this core with another jar, while the Minecraft servers keep running.
+     *
+     * <p>Three things make it a handover rather than a restart: the new jar is proven to start before anything
+     * changes, the panel port is released only after that, and the running servers are never touched - the new
+     * core finds them by their pid files. This process stays alive afterwards because the container dies with
+     * it; it stops listening, lets go of the servers, and drains what is left of their output so no child ever
+     * sees a closed pipe. The memory it holds after that is a JVM with a stopped listener.
+     */
+    public static PanelServlet.CoreUpdater updaterFor(java.util.concurrent.atomic.AtomicReference<Boot> live,
+                                                      Path root) {
+        return new PanelServlet.CoreUpdater() {
+
+            @Override
+            public PanelServlet.Refusal refuse(String file) {
+                Boot boot = live.get();
+                if (boot == null) {
+                    return new PanelServlet.Refusal(409, "ConflictHttpException",
+                            "this core has already handed its servers over; the running one answers the panel");
+                }
+                Path jar = root.resolve(file).normalize();
+                if (!jar.startsWith(root)) {
+                    return new PanelServlet.Refusal(422, "InvalidRequestException",
+                            "the jar has to be inside the volume: " + file);
+                }
+                try {
+                    net.hydra.core.HotUpdate.plan(jar, boot.javaExecutable(), root);
+                    return null;
+                } catch (CoreException e) {
+                    int status = switch (e.kind()) {
+                        case CONFLICT -> 409;
+                        case INVALID -> 422;
+                        case FAILED -> 500;
+                        case NOT_FOUND -> 404;
+                    };
+                    String type = switch (status) {
+                        case 409 -> "ConflictHttpException";
+                        case 404 -> "NotFoundHttpException";
+                        case 500 -> "ServerErrorException";
+                        default -> "InvalidRequestException";
+                    };
+                    return new PanelServlet.Refusal(status, type, e.getMessage());
+                }
+            }
+
+            @Override
+            public net.hydra.core.HotUpdate.Outcome update(String file, java.util.function.Consumer<String> log) {
+            Boot boot = live.get();
+            if (boot == null) {
+                return new net.hydra.core.HotUpdate.Outcome(false,
+                        "this core has already handed its servers over", 0L);
+            }
+            Path jar = root.resolve(file).normalize();
+            if (!jar.startsWith(root)) {
+                return new net.hydra.core.HotUpdate.Outcome(false,
+                        "the jar has to be inside the volume: " + file, 0L);
+            }
+            String token = java.util.UUID.randomUUID().toString();
+            net.hydra.core.HotUpdate.Plan plan;
+            try {
+                plan = net.hydra.core.HotUpdate.plan(jar, boot.javaExecutable(), root);
+            } catch (CoreException e) {
+                return new net.hydra.core.HotUpdate.Outcome(false, e.getMessage(), 0L);
+            }
+            // Once the panel stops, nothing daemon is left to hold this process up - and this process must not
+            // exit, because the container and every Minecraft server go with it. So the handover holds it.
+            java.util.concurrent.CountDownLatch keepAlive = new java.util.concurrent.CountDownLatch(1);
+            Thread watchdog = new Thread(() -> {
+                try {
+                    keepAlive.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "hydra-core-watchdog");
+            watchdog.setDaemon(false);
+            watchdog.start();
+            log.accept("checked " + plan.jar().getFileName() + " (" + plan.digest().substring(0, 12) + "...)");
+            List<String> command = new ArrayList<>();
+            command.add(boot.javaExecutable().toString());
+            // The same JVM flags this core was started with, so the successor has the memory and the settings
+            // the host gave us rather than a guess of our own.
+            command.addAll(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments());
+            // A core that is later replaced becomes a keeper, and a keeper that never collects anything keeps its
+            // heap. G1 can be told to look at an idle JVM periodically; the flag is only added when the running
+            // JVM is actually using G1, because an unknown -XX flag stops a JVM from starting at all.
+            boolean g1 = java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().stream()
+                    .noneMatch(argument -> argument.startsWith("-XX:+Use") && argument.endsWith("GC"))
+                    || java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()
+                            .contains("-XX:+UseG1GC");
+            if (g1) {
+                command.add("-XX:G1PeriodicGCInterval=300000");
+                command.add("-XX:G1PeriodicGCSystemLoadThreshold=0");
+            }
+            command.add("-jar");
+            command.add(jar.toString());
+            net.hydra.core.HotUpdate.Spawner spawner = (spawnCommand, directory, takeToken) -> {
+                ProcessBuilder builder = new ProcessBuilder(spawnCommand)
+                        .directory(directory.toFile())
+                        .redirectErrorStream(true);
+                builder.environment().put(net.hydra.core.HotUpdate.TAKEOVER_KEY, takeToken);
+                Process started = builder.start();
+                Thread pump = new Thread(() -> {
+                    try (var in = started.getInputStream()) {
+                        in.transferTo(System.out);
+                    } catch (IOException ignored) {
+                        // The successor's output ends when the successor does.
+                    }
+                }, "hydra-successor-console");
+                pump.setDaemon(true);
+                pump.start();
+                return started;
+            };
+            net.hydra.core.HotUpdate.Outcome outcome = net.hydra.core.HotUpdate.takeOver(command, root, token,
+                    spawner, () -> {
+                        try {
+                            boot.panel().stop();
+                        } catch (Exception e) {
+                            log.accept("the panel listener did not stop: " + e.getMessage());
+                        }
+                    }, log);
+            if (outcome.success()) {
+                boot.core().releaseForHandover();
+                // Everything this process was is now the successor's: let go of it, so that a keeper costs a
+                // quiet JVM rather than a whole panel. Without this the graph stays reachable from here for ever
+                // and the heap it occupies can never be collected.
+                live.set(null);
+                System.gc();
+                log.accept(net.hydra.core.HotUpdate.weAreContainerInit()
+                        ? "the core was replaced; this process now only keeps the container alive for the new one"
+                        : "the core was replaced; this process keeps the container alive until it is restarted");
+            } else {
+                try {
+                    boot.panel().start();
+                    log.accept("the panel is listening again");
+                } catch (Exception e) {
+                    log.accept("the panel could not be restarted: " + e.getMessage());
+                }
+                // The panel is serving again, so the ordinary reason to stay alive is back.
+                keepAlive.countDown();
+            }
+            System.out.flush();
+            return outcome;
+            }
+        };
+    }
+
+    /**
+     * What {@link #boot} produced: the running core, the panel (constructed but not yet bound), what
+     * to print, and which servers refused to start.
+     */
+    public record Boot(Core core, PanelServer panel, List<String> banner, List<String> failures,
+                       List<String> adopted, Path javaExecutable) implements AutoCloseable {
+
+        @Override
+        public void close() {
+            if (core.handedOver()) {
+                // A core update took the servers over: stopping them now would stop somebody else's servers.
+                System.out.println("[hydra] this core handed its servers over; nothing here is ours to stop");
+                return;
+            }
+            try {
+                panel.close();
+            } finally {
+                core.close();
+            }
+        }
+    }
+
+    /**
+     * Where the address the panel is announced on comes from. A seam, because finding it means asking the
+     * internet, and a test that boots the core should not.
+     */
+    public interface AddressResolver {
+        String resolve(String configured, Map<String, String> environment);
+    }
+
+    /**
+     * Reads the configuration, opens the state file, creates the first account, starts the servers
+     * marked autostart and describes the result. Kept separate from {@link #main} so that it can be
+     * tested without binding a port or blocking the process.
+     */
+    public static Boot boot(Map<String, String> environment, Path root) throws IOException, CoreException {
+        return boot(environment, root, PublicAddress::resolved);
+    }
+
+    /** The same, with the address decided by the caller. */
+    public static Boot boot(Map<String, String> environment, Path root, AddressResolver addresses)
+            throws IOException, CoreException {
+        CoreConfig config = CoreConfig.load(root.resolve(CoreConfig.CONFIG_FILE_NAME), environment);
+        // One host JVM, several Minecraft versions: any version the host does not have is fetched as a
+        // portable JRE into the volume, per version, and verified on the way in.
+        JavaRuntimes runtimes = JavaRuntimes.overHttp(root);
+        Core core = Core.withJavaResolver(root, config, new Core.JavaResolver() {
+            @Override
+            public Path executableFor(String majorVersion) throws IOException {
+                return runtimes.executableFor(majorVersion).executable();
+            }
+
+            @Override
+            public Path existingFor(String majorVersion) {
+                JavaRuntimes.Resolved resolved = runtimes.existingFor(majorVersion);
+                return resolved == null ? null : resolved.executable();
+            }
+        });
+
+        // Before anything else reads the server list: a volume that came from the previous core is
+        // adopted here, so the panel opens on the servers that already exist rather than on nothing.
+        List<String> adoption = core.adoptExisting();
+
+        Path runtime = root.resolve("runtime");
+        UserStore users = new UserStore(runtime.resolve("users.json"));
+        GrantStore grants = new GrantStore(runtime.resolve("grants.json"));
+        InviteStore invites = new InviteStore(runtime.resolve("invites.json"));
+        ActivityLog activity = new ActivityLog(runtime.resolve("activity.jsonl"));
+        Backups backups = new Backups(root.resolve("runtime/backups"));
+        SoftwareCatalog software = SoftwareCatalog.overHttp();
+        byte[] panelSecret = PanelTokens.loadOrCreateSecret(runtime.resolve("panel.key"));
+        PanelTokens tokens = new PanelTokens(panelSecret, SESSION_LIFETIME);
+        Authorizer authorizer = new Authorizer(grants);
+        Schedules schedules = new Schedules(root.resolve("runtime/schedules.json"));
+        ApiKeys apiKeys = new ApiKeys(runtime.resolve("api-keys.json"));
+        net.hydra.core.Marketplace marketplace = net.hydra.core.Marketplace.overHttp();
+        net.hydra.core.CurseForge curseForge = net.hydra.core.CurseForge.overHttp();
+        Modpacks modpacks = Modpacks.overHttp(root, marketplace, curseForge);
+        PanelServlet servlet = new PanelServlet(
+                core, config, users, grants, invites, activity, software, backups, tokens, authorizer, new WebAssets(),
+                SESSION_LIFETIME, panelSecret, marketplace, schedules, apiKeys, modpacks);
+        PanelServer panel = new PanelServer(config.listenHost(), config.listenPort(), servlet, core, panelSecret);
+        // A core configured to run its own database server fetches it now, in the background, so the first
+        // database a server creates does not wait ten minutes on a request the browser has abandoned. The
+        // server itself is started only by the database that needs it.
+        servlet.prepareLocalDatabase();
+        // A schedule is a promise that something happens at a time; nothing about it belongs in a request.
+        Scheduler scheduler = new Scheduler(schedules, new ScheduleActions(core, backups),
+                (serverId, message) -> System.out.println("[hydra] schedule: " + message)).start();
+
+        List<String> banner = new ArrayList<>();
+        banner.add(NAME + " " + VERSION);
+        banner.add("  root           : " + root);
+        Path configFile = root.resolve(CoreConfig.CONFIG_FILE_NAME);
+        Path legacyConfigFile = root.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME);
+        boolean legacyConfig = !java.nio.file.Files.isRegularFile(configFile)
+                && java.nio.file.Files.isRegularFile(legacyConfigFile);
+        if (legacyConfig) {
+            banner.add("  configuration  : no " + CoreConfig.CONFIG_FILE_NAME + "; the previous core's "
+                    + CoreConfig.LEGACY_CONFIG_FILE_NAME + " is being used for the address and the owner");
+        }
+        // Asking the internet what our address is, is a boot-time question: an operator needs an address to
+        // open, and no request should ever wait on somebody else's server to render a page.
+        String address = addresses == null ? "" : addresses.resolve(config.publicAddress(), environment);
+        int panelPort = config.listenPort();
+        banner.add("  panel          : " + (address.isEmpty()
+                ? "port " + panelPort + " on this node's address (it could not be detected from inside the"
+                        + " container; set publicAddress in " + CoreConfig.CONFIG_FILE_NAME + " to pin it)"
+                : PublicAddress.asUrl(address, panelPort) + "/"));
+        banner.add("  bind           : " + config.listenHost() + ":" + panelPort + " (inside the container)");
+        banner.add("  public port    : " + config.primaryPort() + " (from the host)");
+        banner.add("  owned ports    : " + (config.ownedPorts().isEmpty() ? "none declared" : config.ownedPorts().toString()));
+        banner.add("  memory ceiling : " + (config.memoryLimitMb() > 0
+                ? config.memoryLimitMb() + " MB (from the host)"
+                : "unknown - the host did not tell us"));
+        banner.add("  host jvm       : " + javaExecutable() + " (Java " + JavaRuntimes.hostMajor() + ")");
+        banner.add("  other versions : fetched into runtime/jre/ on demand (Java " + String.join(", ", JavaRuntimes.SUPPORTED) + ")");
+        if (config.database().isLocal()) {
+            banner.add("  database       : local MariaDB " + net.hydra.core.LocalMariaDb.RELEASE
+                    + " (fetching into runtime/db/ in the background; started by the first database a"
+                    + " server creates)");
+        } else if (config.database().isConfigured()) {
+            banner.add("  database       : " + config.database().host() + ":" + config.database().port());
+        }
+        banner.add("  servers        : " + core.instances().size());
+        banner.add("  client api     : same port, Authorization: Bearer <key> from Account > API Credentials");
+        banner.add("  api keys       : " + apiKeys.size());
+        banner.addAll(adoption.stream().map(note -> "  adoption       : " + note).toList());
+        CoreConfig.Owner settled = null;
+        try {
+            settled = settleAccount(config, users, legacyConfig, banner);
+        } catch (IOException e) {
+            banner.add("  WARNING        : the owner account could not be stored: " + e.getMessage());
+        }
+        CoreConfig.legacyRejection(legacyConfigFile).ifPresent(line -> banner.add("  IMPORTANT      : " + line));
+        if (!core.recoveryReport().isEmpty()) {
+            banner.add("  WARNING        : " + core.recoveryReport());
+        }
+        if (!users.recoveryReport().isEmpty()) {
+            banner.add("  WARNING        : " + users.recoveryReport());
+        }
+        if (!grants.recoveryReport().isEmpty()) {
+            banner.add("  WARNING        : " + grants.recoveryReport());
+        }
+        if (!invites.recoveryReport().isEmpty()) {
+            banner.add("  WARNING        : " + invites.recoveryReport());
+        }
+        if (!java.nio.file.Files.isRegularFile(configFile) && settled != null) {
+            // The operator asked the panel to remember what it decided, not to say it once and forget it.
+            try {
+                config.withOwner(settled)
+                        .withPublicAddress(config.publicAddress())
+                        .save(configFile);
+                banner.add("  configuration  : wrote " + CoreConfig.CONFIG_FILE_NAME
+                        + " with the settings in use (the owner password in it created the account; the panel"
+                        + " owns it from now on)");
+            } catch (IOException e) {
+                banner.add("  WARNING        : " + CoreConfig.CONFIG_FILE_NAME + " could not be written: "
+                        + e.getMessage());
+            }
+        }
+        List<String> marked = core.instances().stream().filter(net.hydra.core.Instance::autostart)
+                .map(net.hydra.core.Instance::id).toList();
+        banner.add("  autostart      : " + (marked.isEmpty()
+                ? "no server is marked to start with the core"
+                : "starting " + String.join(", ", marked) + " now"));
+        // A server that is already running belongs to whoever started it; taking it over here, before
+        // autostart, is what makes a core update invisible to the people playing on one.
+        List<String> adopted = core.adoptRunning();
+        List<String> failures = core.startAutostart();
+        return new Boot(core, panel, List.copyOf(banner), List.copyOf(failures), List.copyOf(adopted),
+                javaExecutable());
+    }
+
+    /**
+     * The account the operator signs in with, and the credentials the configuration file should record.
+     *
+     * <p>Credentials named in the configuration are applied to the stored account (hashed, never kept as
+     * plaintext in the user file); with no configuration a fresh administrator is created with a generated
+     * password, printed once here and written into the new configuration file so it is not only in a log.
+     */
+    private static CoreConfig.Owner settleAccount(CoreConfig config, UserStore users, boolean fromLegacyConfig,
+                                                  List<String> banner) throws IOException {
+        String source = fromLegacyConfig ? "the previous core's " + CoreConfig.LEGACY_CONFIG_FILE_NAME
+                : CoreConfig.CONFIG_FILE_NAME;
+        if (config.owner().isConfigured()) {
+            UserStore.User owner = users.ensureOwner(config.owner().username(), config.owner().email(),
+                    config.owner().password());
+            banner.add("  owner          : " + owner.username() + " (password from " + source + ")");
+            return new CoreConfig.Owner(owner.username(), config.owner().password(), owner.email());
+        }
+        Optional<String> generated = users.bootstrapAdminIfEmpty();
+        if (generated.isPresent()) {
+            banner.add("  owner          : admin");
+            banner.add("  owner password : " + generated.get());
+            banner.add("  IMPORTANT      : change this password after signing in; it is written into "
+                    + CoreConfig.CONFIG_FILE_NAME + " as well");
+            return new CoreConfig.Owner("admin", generated.get(), "");
+        }
+        banner.add("  owner          : see runtime/users.json");
+        return null;
+    }
+
+    /** What a schedule's steps actually do: the three things the interface offers. */
+    private record ScheduleActions(Core core, Backups backups) implements Scheduler.Actions {
+
+        @Override
+        public void command(String serverId, String command) throws CoreException {
+            core.command(serverId, command);
+        }
+
+        @Override
+        public void power(String serverId, String action) throws CoreException {
+            switch (action.trim().toLowerCase(java.util.Locale.ROOT)) {
+                case "start" -> core.start(serverId);
+                case "stop" -> core.stop(serverId, Core.DEFAULT_STOP_GRACE);
+                case "restart" -> {
+                    core.stop(serverId, Core.DEFAULT_STOP_GRACE);
+                    core.start(serverId);
+                }
+                case "kill" -> core.kill(serverId);
+                default -> throw new CoreException(CoreException.Kind.INVALID,
+                        "a schedule cannot do power <" + action + ">");
+            }
+        }
+
+        @Override
+        public void backup(String serverId, String name) throws Exception {
+            Backups.Backup backup = backups.create(serverId, core.instanceDirectory(serverId),
+                    name.isBlank() ? "scheduled-" + System.currentTimeMillis() : name, "", false);
+            System.out.println("[hydra] schedule: backup " + backup.name() + " created for " + serverId);
+        }
+    }
+
+    /** The JVM we are running on: the host gave us one, and every version it lacks is fetched. */
+    public static Path javaExecutable() {
+        String binary = System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java";
+        return Path.of(System.getProperty("java.home"), "bin", binary);
+    }
+}

@@ -1,0 +1,219 @@
+# Server software catalogue
+
+How the "download any core" button will work, and what has actually been verified against the
+live providers on **2026-12-11**. Anything not verified is marked as such.
+
+## 1. Verified sources
+
+| Software | Endpoint | Checksum published | Launch shape |
+|---|---|---|---|
+| Vanilla | `launchermeta.mojang.com/mc/game/version_manifest_v2.json` → per-version json → `downloads.server` | **sha1** + size | `-jar` |
+| Paper | `fill.papermc.io/v3/projects/paper/versions` → `/versions/{v}/builds` | **sha256** + size | `-jar` |
+| Velocity | `fill.papermc.io/v3/projects/velocity/…` (same API) | **sha256** | `-jar` (proxy) |
+| Folia | `fill.papermc.io/v3/projects/folia/…` | **sha256** | `-jar` |
+| Purpur | `api.purpurmc.org/v2/purpur` → `/v2/purpur/{version}/latest` | **md5 only** | `-jar` |
+| Fabric | `meta.fabricmc.net/v2/versions/loader/{mc}` → `/v2/versions/loader/{mc}/{loader}/{installer}/server/jar` | none published | `-jar` |
+| NeoForge | `maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml` | `.sha256` sidecar | **installer run**, then arg files |
+| Forge | `maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml` | `.sha256` sidecar | **installer run**, then arg files |
+| BungeeCord | `ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar` | none published | `-jar` (proxy) |
+
+Waterfall is not offered: it is end of life, and a choice that installs an abandoned proxy is a worse
+offer than no choice. BungeeCord replaces it, configured from the same list of servers.
+
+Verified live: vanilla manifest and the server object (sha1 `61082a6d…`, 64 MB, direct jar URL);
+Paper's build list for 1.21.4 (224 builds, `sha256 5ee4f542…`, 51 MB, direct jar URL); Purpur
+(42 versions, latest build 2663, md5 only); Fabric (255 loader versions for 1.21.4); NeoForge
+maven (1900 versions).
+
+**PaperMC API v2 is dead.** `api.papermc.io/v2/...` answers `410 {"error":"sunset"}`. The current
+API is `fill.papermc.io/v3`. Any guide, script or addon still pointing at v2 is broken; ours must
+not be.
+
+## 2. What the Paper API gives us for free
+
+`/v3/projects/{project}/versions` returns, per Minecraft version, the **minimum Java** and the
+**recommended JVM flags** - for Paper 26.4 that is Java 25 with
+`-XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+PerfDisableSharedMem
+-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1HeapRegionSize=8M …`.
+
+That answers "how do I set the launch parameters" for the common case: the defaults are the
+ones the software's own maintainers recommend for that exact version, and they are overridable
+per server. Nothing here is guessed.
+
+### The Java requirement, for the providers that do not publish one
+
+Not every provider answers with its own requirement. Paper does, and its answer is used as it is; for
+a vanilla version - and for a loader that is installed *for* a Minecraft version - the core asks
+**Mojang's own metadata for that version** (`version_manifest_v2.json` → the version's document →
+`javaVersion.majorVersion`), which is the document the official launcher itself reads.
+
+A table of "which Minecraft needs which Java" cannot keep up, and one is exactly what this core used to
+have: it answered 21 for everything from 1.20.5 on, so the first version that moved on - 26.4 needs 25 - 
+was installed on a JVM it cannot run on and died at start with `UnsupportedClassVersionError`, while the
+panel reported a successful install. The table survives only as the fallback for documents that name
+nothing (the very old versions) and for a Mojang that cannot be reached.
+
+### Only versions that can actually be installed are offered
+
+Paper lists a Minecraft version **the day it is released** and publishes a *stable* build for it
+days later, and it does not publish a stable build for every version at all (in December 2026,
+of 56 released versions, 26.4, 26.1.1 and 1.21.9 have none, among others). The install path takes
+the newest build whose channel is `STABLE` and refuses anything else, which is the right policy
+and used to be the wrong list: the newest entry - the one the interface selects by default - was
+regularly a version whose install refuses. What that produced was a server record, a failed
+install, and an instance with no core in it.
+
+So the version list is filtered to versions that answer
+`/versions/{v}/builds?channel=STABLE` with at least one build. That is one question per version,
+asked sixteen at a time (about 0.4 s for Paper's 56 versions, measured), through a three-byte
+range request rather than the fifty kilobytes of commit messages a full answer carries, and the
+result is remembered for fifteen minutes. A version that has no stable build is not offered; if
+one is asked for by hand, the refusal says *stable*: `no stable build of paper 26.4 is published
+yet`.
+
+## 3. Why "install" is more than a download
+
+For Paper-family, Vanilla, Purpur and Fabric, installing is: download, verify, place as the
+instance's jar, record the minimum Java the provider asks for.
+
+Forge and NeoForge are different: their published artefact is an **installer**, not a server jar.
+It has to be run inside the instance directory (`java -jar installer.jar --installServer`), which
+downloads the libraries and writes an argument file. The server is then started as
+`java @libraries/net/neoforged/neoforge/<version>/unix_args.txt nogui` - an **argument file**, not
+`-jar <jar>`.
+
+So the instance model needs a second launch shape (`JAR` and `ARGS_FILE`), and the installer run
+needs to happen as a visible subprocess with its output streamed to the console. That is the real
+reason this slice is more than a download, and it is planned with its own tests rather than
+bolted on.
+
+## 4. Where each launch parameter lives
+
+| Parameter | Set where | Reaches the server as |
+|---|---|---|
+| memory, CPU count, disk, port, name, description | the panel's server record (the panel is the source of truth) | `GET /api/remote/servers/{uuid}` → `build`, `allocations`, `meta` |
+| which core and version (Paper/NeoForge/…) | the core's catalogue, chosen in the panel's install/startup tab | the instance's `jar` (or arg file) after installation |
+| Java version | the Minecraft version's own requirement (Mojang's metadata; the provider's `minimum` where it publishes one), overridable per server | the JVM the child runs on |
+| JVM arguments | provider-recommended by default, overridable per server | the child's command line, before `-jar` |
+| application arguments (`nogui`, `--forceUpgrade`, …) | per server | the child's command line, after the jar |
+| bind address, proxy role, autostart | the core | `server-ip` in `server.properties`, membership in the proxy config |
+
+## 5. Planned slice, in order
+
+1. `ServerSoftware` catalogue: `resolve(project, version, build)` → `{url, checksum, algorithm,
+   size, fileName, minimumJava, recommendedFlags}`. Providers above, each with its own parser and
+   a fixture-based test (the JSON shapes above are captured as fixtures, so tests run offline).
+2. `Downloader`: fetch to `runtime/cache/*.part`, verify the checksum, then move into place.
+   A checksum mismatch deletes the file and refuses - never "install anyway".
+3. `LaunchMode.ARGS_FILE` in the instance model and in `MinecraftCommand`, with tests.
+4. `Core.install(id, request)` and `Core.reinstall(id, request)`, streaming progress to the
+   instance console.
+5. Daemon endpoints `POST /api/servers/{uuid}/install` and `/reinstall`, the websocket frames
+   `install started` / `install completed`, and the call back to the panel
+   (`POST /api/remote/servers/{uuid}/install`) that clears its installing state.
+6. A version picker in the panel (patch `03-startup-not-editable` deliberately removes editing
+   the host's invocation; choosing server software is a different thing and belongs in the
+   install UI).
+
+## 6. Databases: what the core needs from a MySQL host
+
+The panel's Databases screen is wired, and it does what upstream's panel does: it is a **client** of a
+MySQL-compatible host, configured in `hydra-config.json`:
+
+```json
+"database": {
+  "host": "mysql.example.com", "port": 3306,
+  "username": "hydra", "password": "…",
+  "limitPerServer": 3,
+  "publicHost": "mysql.example.com", "publicPort": 3306
+}
+```
+
+`publicHost`/`publicPort` are what the operator is shown as the endpoint (leaving them empty shows the
+core's own public address). The account needs `CREATE USER`, `CREATE DATABASE` and `GRANT`; a plugin
+connects with the account the core creates.
+
+Verified against a real MariaDB 10.11.14, end to end (panel API and the panel's own screen): create →
+`CREATE DATABASE IF NOT EXISTS \`sjustchill_123123\``, `CREATE USER \`ujustchill_…\`@\`%\` IDENTIFIED BY
+'…'`, the upstream privilege list `GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, REFERENCES,
+INDEX, LOCK TABLES, CREATE ROUTINE, ALTER ROUTINE, EXECUTE, CREATE TEMPORARY TABLES, CREATE VIEW, SHOW
+VIEW, EVENT, TRIGGER ON \`…\`.* TO \`…\`@\`%\`` and `FLUSH PRIVILEGES`; rotate →
+`ALTER USER … IDENTIFIED BY` (the old password stops working, the new one connects over TCP); delete →
+`DROP USER IF EXISTS` and `DROP DATABASE IF EXISTS`. Two facts worth keeping:
+
+- **Names.** A database is `s<serverId>_<name>`, clamped to 48 characters, which is inside MySQL's and
+  MariaDB's 64-character limit. A username is `u<serverId>_<ten random characters>`, clamped to **32**
+  characters because MySQL's grant table caps user names there while MariaDB allows 128 - the tighter
+  of the two, or an installation on MySQL would refuse the account.
+- **The auth plugin matters to plugins.** MariaDB defaults new users to `mysql_native_password`, which
+  older Minecraft plugins (and old JDBC drivers) expect; MySQL 8.4 disables that plugin by default and
+  MySQL 9 removes it, so a MySQL-hosted installation may need
+  `default-authentication-plugin=mysql_native_password` (or `mysql-native-password=ON`) if the plugins
+  in use cannot do `caching_sha2_password`.
+
+**A restarted host does not need a restarted panel.** The panel keeps one connection to the host and pings it
+before use: a connection that outlived the MySQL server it points at is thrown away and replaced, so an
+operator whose host was restarted - or whose connection simply dropped - carries on from the panel instead of
+being told to restart the whole core to make its databases work again.
+
+**Deleting a server takes its databases with it.** A schema is not a copy of anything the way a backup is,
+and it sits on a host the operator may share with other installations, so `DELETE /api/client/servers/{id}`
+drops each of its databases and the account that reached it. `?keep_databases=1` keeps them instead, which
+is how one ends up whose server is gone on purpose. If the host is not answering at that moment the deletion
+still finishes - the server's files are gone either way, and refusing would leave the operator with half a
+deletion and no way to complete it - and the record of every database that could not be dropped is kept,
+listed on the administration page as belonging to a server that no longer exists, and finished off there
+(or by `DELETE /api/client/databases/orphans`). The audit line says which of the three happened.
+
+A portable MariaDB the core could download and run itself was investigated in the same way - MariaDB's
+own `bintar` tarball needs nothing beyond Pterodactyl's base image (`libsystemd.so.0` and `libcrypt.so.1`
+are already there; MySQL 8.4's tarball would additionally need `libaio.so.1` and `libnuma.so.1` shipped
+by hand) and the whole lifecycle ran unprivileged: `mariadb-install-db`, `mariadbd` bound to
+`0.0.0.0:<port>`, create/rotate/drop, TCP connect as the `'…'@'%'` user, clean shutdown. It is not the
+default because it idles at ~87 MB and unpacks to ~1.1 GB, and because MariaDB publishes no aarch64
+tarball while Oracle publishes one for MySQL. That is now **`local` mode**:
+
+### `local` mode: the core runs its own MariaDB
+
+`hydra-config.json` names no host and asks for it:
+
+```json
+"database": { "mode": "local", "localPort": 3306 }
+```
+
+Everything above is unchanged - the same screen, the same statements, the same `DATABASES` permission - 
+because all of it lives above `MySqlAdmin` and only the connection underneath differs. What this core
+does with it:
+
+- as soon as a core configured this way starts, it fetches `mariadb-11.4.14-linux-systemd-x86_64.tar.gz`
+  (the **11.4 LTS** bintar) from `archive.mariadb.org` **in the background**, verifies the **SHA-256**
+  published next to it in `sha256sums.txt` before the archive is kept, and unpacks it into
+  `runtime/db/11.4.14/`. This is the one step that takes minutes, and it is taken off the request path so
+  that a first database creation is not answered to a browser that has already given up;
+- on the first database a server actually creates - and not before - it runs
+  `scripts/mariadb-install-db --auth-root-authentication-method=normal --skip-test-db` once into
+  `runtime/db/data/`, starts `bin/mariadbd` with everything stated rather than inherited
+  (`--no-defaults --basedir --datadir --socket --pid-file --port --bind-address=0.0.0.0 --log-error`,
+  `--innodb_buffer_pool_size=64M`, `--performance_schema=OFF` and `--skip-ssl`), and creates
+  `'hydra'@'localhost'` - the account the panel administers with, whose generated password is sealed in
+  the `database` section of `hydra-config.json` with the panel's own key, exactly like the per-database
+  passwords in `runtime/databases.json` and the two-factor secrets.
+
+The daemon is what waits for a database that needs it: an installation that never allocates one never
+starts an 87 MB process. The server is stopped by `mariadb-admin shutdown` when the core closes; a crash
+is not hidden - the next request starts it again; and a core update **adopts** the server the previous
+core left running, through its own pid file, rather than starting a second one on the same port. `root`
+is left as `mariadb-install-db` made it (a password the server only accepts over its own loopback), which
+is also the recovery path if the panel's key is ever replaced.
+
+**Cost, measured:** the download is **343 MB** (359 741 460 bytes), the unpacked installation **1079 MB**,
+the data directory about **155 MB** before any game data is written, and the idle server costs about
+**87 MB** resident. All of it lives under `runtime/db/` inside the volume. TLS is deliberately off: the
+clients are the game servers in this same container, MariaDB's automatic certificates need an `openssl`
+the image may not have, and a self-signed certificate a Minecraft plugin cannot verify is a failure mode
+rather than a protection.
+
+**x86_64 only.** MariaDB publishes its Linux bintar for x86_64 and nothing else, while Oracle publishes
+an aarch64 MySQL. On any other architecture this core refuses, before downloading a byte, with the reason
+and the alternative (`point the core at a MySQL host instead`); it does not install a server that cannot
+execute.

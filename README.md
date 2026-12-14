@@ -1,0 +1,171 @@
+# HYDRA Core
+
+One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
+you manage them from.
+
+The hosting panel starts a container and believes it is running one Minecraft server. This jar takes
+that place: it becomes the `server.jar` the egg starts, keeps every real server alive as a subprocess,
+and answers the panel's own interface with Pterodactyl's built frontend. An operator gets the screens
+they already know, for every server, from one process. It also speaks the Wings daemon API, so an
+existing Pterodactyl panel can drive the same jar.
+
+There is no root, no Docker and no PHP. A jar, some JSON, and downloads verified against the checksum
+their publisher signs them with.
+
+## How it works
+
+```
+hosting panel  ->  container  ->  java -jar hydra-core.jar
+                                     |-- the panel's interface, served from inside the jar
+                                     |-- the Wings API, so a stock panel can drive it
+                                     +-- one child process per Minecraft server
+```
+
+The startup command belongs to the host's egg, so the core is a jar. It reads the port and the memory
+ceiling from the environment the host sets (`SERVER_PORT`, `SERVER_MEMORY`), runs its servers as child
+processes inside the same container, and shares the container's memory, CPU and disk between them.
+Only the ports the host allocated are reachable from outside.
+
+## Requirements
+
+- To run: any Java 17 or newer that the hosting egg provides.
+- To build: JDK 17 or newer and Maven 3.9 or newer.
+
+## Build
+
+```
+mvn clean package
+```
+
+The result is `target/hydra-core.jar`, bytecode target Java 17. The interface assets ship inside the
+jar, so there is no second build step. `mvn test` runs the suite; a few tests that need a live
+database or a real download are tagged `live` and excluded by default.
+
+## Run
+
+In a Pterodactyl container, put the jar in the server's volume, name it in the egg's startup command,
+and start the server:
+
+```
+java -jar hydra-core.jar
+```
+
+Standalone, in any empty directory:
+
+```
+mkdir hydra && cd hydra
+java -jar hydra-core.jar
+```
+
+The first start prints what it decided to standard output, which is the console the host shows: the
+panel's address, the child JVM it found, and, when no owner is configured, a generated password to sign
+in with. Servers then live in `instances/<id>/` and the core's state in `runtime/`.
+
+## Configuration
+
+The host's environment supplies the port and the memory ceiling. Everything else comes from
+`hydra-config.json` in the same directory, which the core creates on first start:
+
+```json
+{
+  "listenHost": "0.0.0.0",
+  "listenPort": 8080,
+  "owner": { "username": "you", "password": "a long password" },
+  "ownedPorts": [25566, 25567]
+}
+```
+
+- `owner` is the account the panel starts with. A stock password is never adopted; the core prints a
+  generated one instead.
+- `ownedPorts` declares the extra ports an operator wants to hand out. The host's allocation is the
+  only one reachable from outside, so anything else has to be declared here.
+- `email` is off by default and stays off unless you configure SMTP. With it off, an account is
+  identified by its username and "forgot your password" is absent. With it on, an address becomes part
+  of an account and a reset link is built from `panelUrl`, never from a request header.
+- `database` is where a server's databases come from. Name a host you already run:
+
+  ```json
+  "database": { "host": "mysql.example.com", "port": 3306, "username": "hydra", "password": "a password", "limitPerServer": 3 }
+  ```
+
+  or ask the core to run one itself, with no host at all:
+
+  ```json
+  "database": { "mode": "local", "localPort": 3306 }
+  ```
+
+  Local mode fetches MariaDB 11.4 LTS (343 MB, SHA-256 verified) into `runtime/db/` and starts it only
+  when a server creates its first database, then stops it when the core exits. It is x86_64 only,
+  because MariaDB publishes no aarch64 bintar; another architecture is refused with the reason. With no
+  `database` section the feature is off and the panel hides its Databases screen.
+
+## The panel
+
+- `/` is the interface. Sign in as the owner.
+- `New Server` on the server list opens the dialog that creates a server and downloads its software.
+- `/admin` is the administration page: what is running, the databases handed out, accounts and
+  invitation codes, the audit log, and the settings this process runs under. Pterodactyl's own
+  administration area is PHP and is not part of this jar, so its link lands here.
+- `/servers` lists every server with its limits, disk and backups.
+- `/auth/register?invite=<code>` is where somebody signs up. The administration page hands out the
+  codes.
+
+A server's Startup screen holds its numbers: the jar, the Java version, the JVM and application
+arguments, its memory, the cores its JVM is told it has, and the disk limit of its own folder. Limits
+are enforced when a server starts or a file is written, and the command line shown on that screen is
+the one that actually runs, heap ceiling included. A Java version that has to be fetched is fetched
+during an install or when the version is changed, so opening a page never starts a download.
+
+Plugins and mods come from a screen inside a server's navigation. It searches Modrinth, and CurseForge
+when a key is configured, and installs into the folder that server's loader actually reads:
+`panel/screenshots/marketplace-results.png`.
+
+## Updating the core while the servers keep running
+
+Put the new jar in the volume, through SFTP or the panel's file manager, and ask for the handover:
+
+```
+curl -X POST http://<node>:<port>/api/client/system/update \
+  -H "Authorization: Bearer ptlc_..." -H "Content-Type: application/json" \
+  -d '{"file": "hydra-next.jar", "confirmed": true}'
+```
+
+The new jar is checked by running it (`--version`) before anything changes, so a jar that is not a core
+is refused while the panel is still there to say so. Then the panel releases its port, the new core
+binds the same port, and it takes every running server over through the pid file each one leaves
+behind. Its console is read from the log file the server writes anyway, and its commands go over RCON,
+so a player never sees the update. The old process stays resident as the container's keeper, because
+the container dies with it.
+
+## API
+
+The client API lives on the panel's port. Make a key under `Account` then `API Credentials`, and:
+
+```
+curl -s http://127.0.0.1:8080/api/client -H "Authorization: Bearer <identifier><secret>"
+```
+
+It is the same API the interface uses, so a script can do everything the panel can: power, console,
+files, backups, startup parameters, schedules, subusers, installs. Keys are stored as digests, can be
+pinned to addresses, are rate limited, and stop working the moment they are deleted. `docs/API.md` has
+the endpoint map, recipes, and `tools/hydra-api.ps1`.
+
+## Documentation
+
+| File | What it says |
+|---|---|
+| `docs/ARCHITECTURE.md` | the environment the core is welded to, and the decisions that follow from it |
+| `docs/API_CONTRACT.md` | the daemon API this core implements, and where it differs from stock Wings |
+| `docs/API.md` | the client API: keys, endpoints, recipes |
+| `docs/COMPATIBILITY.md` | which panel features and addons work, and which cannot |
+| `docs/SOFTWARE.md` | the verified sources for downloading a server core |
+| `panel/` | the adaptation of the Pterodactyl panel: the patch set and the contract taken from the panel's side |
+
+## Licence and credits
+
+This project is under the GNU General Public License v3.0, in `LICENSE`.
+
+The interface is Pterodactyl's built frontend, redistributed under its MIT licence, which ships inside
+the jar as `src/main/resources/web/pterodactyl-LICENSE.md`. The daemon API this core implements is the
+one Wings speaks, also MIT licensed; `docs/API_CONTRACT.md` records where this core follows it exactly
+and where it deliberately does not.

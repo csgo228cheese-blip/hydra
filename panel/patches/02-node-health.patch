@@ -1,0 +1,34 @@
+diff --git a/config/pterodactyl.php b/config/pterodactyl.php
+index 23d382a..241c7f8 100644
+--- a/config/pterodactyl.php
++++ b/config/pterodactyl.php
+@@ -183,11 +183,14 @@ return [
+     | Telemetry Settings
+     |--------------------------------------------------------------------------
+     |
+-    | This section controls the telemetry sent by Pterodactyl.
++    | This section controls the telemetry sent by Pterodactyl. HYDRA nodes are not
++    | Wings nodes: they have no Docker, so the extended (?v=2) system information
++    | the collector expects is not available. Telemetry is therefore off by default,
++    | which also stops the collector from making a ?v=2 request that can only fail.
+     */
+ 
+     'telemetry' => [
+-        'enabled' => env('PTERODACTYL_TELEMETRY_ENABLED', true),
++        'enabled' => env('PTERODACTYL_TELEMETRY_ENABLED', false),
+     ],
+ 
+     'features' => [
+diff --git a/resources/views/admin/nodes/view/index.blade.php b/resources/views/admin/nodes/view/index.blade.php
+index defa0d3..caa0c7a 100644
+--- a/resources/views/admin/nodes/view/index.blade.php
++++ b/resources/views/admin/nodes/view/index.blade.php
+@@ -39,7 +39,7 @@
+                         <table class="table table-hover">
+                             <tr>
+                                 <td>Daemon Version</td>
+-                                <td><code data-attr="info-version"><i class="fa fa-refresh fa-fw fa-spin"></i></code> (Latest: <code>{{ $version->getDaemon() }}</code>)</td>
++                                <td><code data-attr="info-version"><i class="fa fa-refresh fa-fw fa-spin"></i></code></td>
+                             </tr>
+                             <tr>
+                                 <td>System Information</td>

@@ -1,0 +1,255 @@
+diff --git a/app/Http/Controllers/Api/Client/Servers/BackupController.php b/app/Http/Controllers/Api/Client/Servers/BackupController.php
+index 2db02b3..90362d4 100644
+--- a/app/Http/Controllers/Api/Client/Servers/BackupController.php
++++ b/app/Http/Controllers/Api/Client/Servers/BackupController.php
+@@ -170,7 +170,7 @@ class BackupController extends ClientApiController
+             throw new AuthorizationException();
+         }
+ 
+-        if ($backup->disk !== Backup::ADAPTER_AWS_S3 && $backup->disk !== Backup::ADAPTER_WINGS) {
++        if ($backup->disk !== Backup::ADAPTER_WINGS) {
+             throw new BadRequestHttpException('The backup requested references an unknown disk driver type and cannot be downloaded.');
+         }
+ 
+@@ -212,17 +212,13 @@ class BackupController extends ClientApiController
+             ->property(['name' => $backup->name, 'truncate' => $request->input('truncate')]);
+ 
+         $log->transaction(function () use ($backup, $server, $request) {
+-            // If the backup is for an S3 file we need to generate a unique Download link for
+-            // it that will allow Wings to actually access the file.
+-            if ($backup->disk === Backup::ADAPTER_AWS_S3) {
+-                $url = $this->downloadLinkService->handle($backup, $request->user());
+-            }
+-
++            // HYDRA Core stores backups locally, so the daemon reads the archive from the
++            // server volume itself; no download URL is required.
+             // Update the status right away for the server so that we know not to allow certain
+             // actions against it via the Panel API.
+             $server->update(['status' => Server::STATUS_RESTORING_BACKUP]);
+ 
+-            $this->daemonRepository->setServer($server)->restore($backup, $url ?? null, $request->input('truncate'));
++            $this->daemonRepository->setServer($server)->restore($backup, null, $request->input('truncate'));
+         });
+ 
+         return new JsonResponse([], JsonResponse::HTTP_NO_CONTENT);
+diff --git a/app/Repositories/Wings/DaemonBackupRepository.php b/app/Repositories/Wings/DaemonBackupRepository.php
+index 2287840..144e447 100644
+--- a/app/Repositories/Wings/DaemonBackupRepository.php
++++ b/app/Repositories/Wings/DaemonBackupRepository.php
+@@ -15,21 +15,11 @@ use Pterodactyl\Exceptions\Http\Connection\DaemonConnectionException;
+  */
+ class DaemonBackupRepository extends DaemonRepository
+ {
+-    protected ?string $adapter;
+-
+-    /**
+-     * Sets the backup adapter for this execution instance.
+-     */
+-    public function setBackupAdapter(string $adapter): self
+-    {
+-        $this->adapter = $adapter;
+-
+-        return $this;
+-    }
+-
+     /**
+      * Tells the remote Daemon to begin generating a backup for the server.
+      *
++     * HYDRA Core only implements the local ("wings") adapter, so it is always requested.
++     *
+      * @throws DaemonConnectionException
+      */
+     public function backup(Backup $backup): ResponseInterface
+@@ -41,7 +31,7 @@ class DaemonBackupRepository extends DaemonRepository
+                 sprintf('/api/servers/%s/backup', $this->server->uuid),
+                 [
+                     'json' => [
+-                        'adapter' => $this->adapter ?? config('backups.default'),
++                        'adapter' => Backup::ADAPTER_WINGS,
+                         'uuid' => $backup->uuid,
+                         'ignore' => implode("\n", $backup->ignored_files),
+                     ],
+@@ -66,9 +56,9 @@ class DaemonBackupRepository extends DaemonRepository
+                 sprintf('/api/servers/%s/backup/%s/restore', $this->server->uuid, $backup->uuid),
+                 [
+                     'json' => [
+-                        'adapter' => $backup->disk,
++                        'adapter' => Backup::ADAPTER_WINGS,
+                         'truncate_directory' => $truncate,
+-                        'download_url' => $url ?? '',
++                        'download_url' => '',
+                     ],
+                 ]
+             );
+diff --git a/app/Services/Backups/DeleteBackupService.php b/app/Services/Backups/DeleteBackupService.php
+index ce7cdfc..e2b7a18 100644
+--- a/app/Services/Backups/DeleteBackupService.php
++++ b/app/Services/Backups/DeleteBackupService.php
+@@ -21,8 +21,8 @@ class DeleteBackupService
+     }
+ 
+     /**
+-     * Deletes a backup from the system. If the backup is stored in S3 a request
+-     * will be made to delete that backup from the disk as well.
++     * Deletes a backup from the system. HYDRA Core keeps every backup inside the server
++     * volume, so the daemon is always asked to remove it before the row is deleted.
+      *
+      * @throws \Throwable
+      */
+@@ -38,12 +38,6 @@ class DeleteBackupService
+             throw new BackupLockedException();
+         }
+ 
+-        if ($backup->disk === Backup::ADAPTER_AWS_S3) {
+-            $this->deleteFromS3($backup);
+-
+-            return;
+-        }
+-
+         $this->connection->transaction(function () use ($backup) {
+             try {
+                 $this->daemonBackupRepository->setServer($backup->server)->delete($backup);
+@@ -59,25 +53,4 @@ class DeleteBackupService
+             $backup->delete();
+         });
+     }
+-
+-    /**
+-     * Deletes a backup from an S3 disk.
+-     *
+-     * @throws \Throwable
+-     */
+-    protected function deleteFromS3(Backup $backup): void
+-    {
+-        $this->connection->transaction(function () use ($backup) {
+-            $backup->delete();
+-
+-            /** @var \Pterodactyl\Extensions\Filesystem\S3Filesystem $adapter */
+-            $adapter = $this->manager->adapter(Backup::ADAPTER_AWS_S3);
+-
+-            // @phpstan-ignore-next-line method.notFound
+-            $adapter->getClient()->deleteObject([
+-                'Bucket' => $adapter->getBucket(),
+-                'Key' => sprintf('%s/%s.tar.gz', $backup->server->uuid, $backup->uuid),
+-            ]);
+-        });
+-    }
+ }
+diff --git a/app/Services/Backups/DownloadLinkService.php b/app/Services/Backups/DownloadLinkService.php
+index f27d747..69b43a9 100644
+--- a/app/Services/Backups/DownloadLinkService.php
++++ b/app/Services/Backups/DownloadLinkService.php
+@@ -24,10 +24,6 @@ class DownloadLinkService
+      */
+     public function handle(Backup $backup, User $user): string
+     {
+-        if ($backup->disk === Backup::ADAPTER_AWS_S3) {
+-            return $this->getS3BackupUrl($backup);
+-        }
+-
+         $token = $this->jwtService
+             ->setExpiresAt(CarbonImmutable::now()->addMinutes(15))
+             ->setUser($user)
+@@ -40,25 +36,4 @@ class DownloadLinkService
+ 
+         return sprintf('%s/download/backup?token=%s', $backup->server->node->getConnectionAddress(), $token->toString());
+     }
+-
+-    /**
+-     * Returns a signed URL that allows us to download a file directly out of a non-public
+-     * S3 bucket by using a signed URL.
+-     */
+-    protected function getS3BackupUrl(Backup $backup): string
+-    {
+-        /** @var \Pterodactyl\Extensions\Filesystem\S3Filesystem $adapter */
+-        $adapter = $this->backupManager->adapter(Backup::ADAPTER_AWS_S3);
+-
+-        $request = $adapter->getClient()->createPresignedRequest(
+-            $adapter->getClient()->getCommand('GetObject', [
+-                'Bucket' => $adapter->getBucket(),
+-                'Key' => sprintf('%s/%s.tar.gz', $backup->server->uuid, $backup->uuid),
+-                'ContentType' => 'application/x-gzip',
+-            ]),
+-            CarbonImmutable::now()->addMinutes(5)
+-        );
+-
+-        return $request->getUri()->__toString();
+-    }
+ }
+diff --git a/app/Services/Backups/InitiateBackupService.php b/app/Services/Backups/InitiateBackupService.php
+index a1ecd38..c73ffcf 100644
+--- a/app/Services/Backups/InitiateBackupService.php
++++ b/app/Services/Backups/InitiateBackupService.php
+@@ -113,12 +113,11 @@ class InitiateBackupService
+                 'uuid' => Uuid::uuid4()->toString(),
+                 'name' => trim($name) ?: sprintf('Backup at %s', CarbonImmutable::now()->toDateTimeString()),
+                 'ignored_files' => array_values($this->ignoredFiles),
+-                'disk' => $this->backupManager->getDefaultAdapter(),
++                'disk' => Backup::ADAPTER_WINGS,
+                 'is_locked' => $this->isLocked,
+             ], true, true);
+ 
+             $this->daemonBackupRepository->setServer($server)
+-                ->setBackupAdapter($this->backupManager->getDefaultAdapter())
+                 ->backup($backup);
+ 
+             return $backup;
+diff --git a/config/backups.php b/config/backups.php
+index e482567..7162ccb 100644
+--- a/config/backups.php
++++ b/config/backups.php
+@@ -3,19 +3,10 @@
+ use Pterodactyl\Models\Backup;
+ 
+ return [
+-    // The backup driver to use for this Panel instance. All client generated server backups
+-    // will be stored in this location by default. It is possible to change this once backups
+-    // have been made, without losing data.
+-    'default' => env('APP_BACKUP_DRIVER', Backup::ADAPTER_WINGS),
+-
+-    // This value is used to determine the lifespan of UploadPart presigned urls that wings
+-    // uses to upload backups to S3 storage.  Value is in minutes, so this would default to an hour.
+-    'presigned_url_lifespan' => (int) env('BACKUP_PRESIGNED_URL_LIFESPAN', 60),
+-
+-    // This value defines the maximal size of a single part for the S3 multipart upload during backups
+-    // The maximal part size must be given in bytes. The default value is 5GB.
+-    // Note that 5GB is the maximum for a single part when using AWS S3.
+-    'max_part_size' => env('BACKUP_MAX_PART_SIZE', 5 * 1024 * 1024 * 1024),
++    // HYDRA Core only implements the local ("wings") backup adapter. Backups are written
++    // inside the server volume by the daemon; there is no S3-compatible storage, so the
++    // default is pinned and no other disk is offered here.
++    'default' => Backup::ADAPTER_WINGS,
+ 
+     // The time to wait before automatically failing a backup, time is in minutes and defaults
+     // to 6 hours.  To disable this feature, set the value to `0`.
+@@ -37,30 +28,5 @@ return [
+         'wings' => [
+             'adapter' => Backup::ADAPTER_WINGS,
+         ],
+-
+-        // Configuration for storing backups in Amazon S3. This uses the same credentials
+-        // specified in filesystems.php but does include some more specific settings for
+-        // backups, notably bucket, location, and use_accelerate_endpoint.
+-        's3' => [
+-            'adapter' => Backup::ADAPTER_AWS_S3,
+-
+-            'region' => env('AWS_DEFAULT_REGION'),
+-            'key' => env('AWS_ACCESS_KEY_ID'),
+-            'secret' => env('AWS_SECRET_ACCESS_KEY'),
+-
+-            // The S3 bucket to use for backups.
+-            'bucket' => env('AWS_BACKUPS_BUCKET'),
+-
+-            // The location within the S3 bucket where backups will be stored. Backups
+-            // are stored within a folder using the server's UUID as the name. Each
+-            // backup for that server lives within that folder.
+-            'prefix' => env('AWS_BACKUPS_BUCKET') ?? '',
+-
+-            'endpoint' => env('AWS_ENDPOINT'),
+-            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
+-            'use_accelerate_endpoint' => env('AWS_BACKUPS_USE_ACCELERATE', false),
+-
+-            'storage_class' => env('AWS_BACKUPS_STORAGE_CLASS'),
+-        ],
+     ],
+ ];
