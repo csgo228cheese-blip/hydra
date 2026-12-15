@@ -235,6 +235,21 @@ public final class Core implements AutoCloseable {
         return store.recoveryReport();
     }
 
+    /**
+     * Installs that never finished, for an operator who is wondering why a server has no jar.
+     *
+     * <p>Read from the note each install leaves in its server's directory, which is the only thing that
+     * survives a container being killed mid-install; see {@link Installs}.
+     */
+    public List<String> interruptedInstalls() {
+        List<String> notes = new ArrayList<>();
+        for (Instance instance : store.all()) {
+            Installs.unfinished(instanceDirectory(instance))
+                    .ifPresent(note -> notes.add(note + " (server " + instance.id() + ")"));
+        }
+        return notes;
+    }
+
     public Optional<ServerRuntime> runtime(String id) {
         return Optional.ofNullable(runtimes.get(id));
     }
@@ -360,8 +375,32 @@ public final class Core implements AutoCloseable {
      * <p>Progress is reported through the caller's consumer so the core stays free of any notion of
      * where a console or a websocket lives. A download that fails its checksum leaves the instance
      * exactly as it was.
+     *
+     * <p>The attempt is written down before the first byte is fetched and cleared only when it finished, so
+     * that a container killed in the middle of an install is reported on the next boot rather than silently
+     * leaving a server with no jar; see {@link Installs}.
      */
     public Software install(String id, Software software, java.util.function.Consumer<String> progress)
+            throws CoreException {
+        Path directory = instanceDirectory(requireInstance(id));
+        Installs.started(directory, software.describe());
+        try {
+            Software installed = installInto(id, software, progress);
+            Installs.finished(directory);
+            return installed;
+        } catch (CoreException e) {
+            Installs.failed(directory, e.getMessage());
+            progress.accept("install failed: " + e.getMessage());
+            // Also on the core's own output: this is the console the hosting panel shows, and an operator who
+            // pressed Install there has to see why the server still has no jar.
+            System.out.println("[hydra] the install of " + software.describe() + " for " + id + " failed: "
+                    + e.getMessage());
+            throw e;
+        }
+    }
+
+    /** The install itself, with the note about its outcome kept by {@link #install}. */
+    private Software installInto(String id, Software software, java.util.function.Consumer<String> progress)
             throws CoreException {
         Instance instance = requireInstance(id);
         ServerRuntime runtime = runtimeFor(id);

@@ -190,6 +190,31 @@ class LauncherTest {
         }
     }
 
+    /**
+     * An install that the container killed is reported on the next boot.
+     *
+     * <p>The progress of an install lives in the panel's memory and dies with the process, so a container
+     * killed mid-install leaves a server with no jar and no reason anywhere; the note the install leaves in the
+     * server's directory is what turns that silence into a line an operator can act on.
+     */
+    @Test
+    void anInstallThatNeverFinishedIsReportedOnTheNextBoot(@TempDir Path dir) throws Exception {
+        new InstanceStore(dir.resolve("runtime").resolve("state.json"))
+                .put(Instance.server("survival", 25566));
+        Files.createDirectories(dir.resolve("instances").resolve("survival"));
+        net.hydra.core.Installs.started(dir.resolve("instances").resolve("survival"), "Vanilla 26.4");
+
+        Launcher.Boot boot = Launcher.boot(Map.of("SERVER_PORT", "25600"), dir, NO_ADDRESS);
+        try {
+            assertEquals(1, boot.interruptedInstalls().size(), boot.interruptedInstalls().toString());
+            String note = boot.interruptedInstalls().get(0);
+            assertTrue(note.contains("Vanilla 26.4"), note);
+            assertTrue(note.contains("survival"), note);
+        } finally {
+            boot.close();
+        }
+    }
+
     @Test
     void theChildJvmIsTheOneWeAreRunningOn(@TempDir Path dir) throws Exception {
         Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);

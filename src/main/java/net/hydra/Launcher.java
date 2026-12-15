@@ -114,6 +114,9 @@ public final class Launcher {
         for (String adopted : bootRef.get().adopted()) {
             System.out.println("[hydra] took over a running server: " + adopted);
         }
+        for (String interrupted : bootRef.get().interruptedInstalls()) {
+            System.out.println("[hydra] " + interrupted);
+        }
         System.out.println("[hydra] ready. Servers stay up until this process exits.");
         watchConsole(shutdown);
         bootRef.get().panel().join();
@@ -325,7 +328,8 @@ public final class Launcher {
      * to print, and which servers refused to start.
      */
     public record Boot(Core core, PanelServer panel, List<String> banner, List<String> failures,
-                       List<String> adopted, Path javaExecutable) implements AutoCloseable {
+                       List<String> adopted, List<String> interruptedInstalls, Path javaExecutable)
+            implements AutoCloseable {
 
         @Override
         public void close() {
@@ -382,6 +386,9 @@ public final class Launcher {
         // Before anything else reads the server list: a volume that came from the previous core is
         // adopted here, so the panel opens on the servers that already exist rather than on nothing.
         List<String> adoption = core.adoptExisting();
+        // An install that was interrupted by this container being killed leaves a server with no jar and no
+        // reason anywhere, so it is reported here, where the hosting console will show it.
+        List<String> interruptedInstalls = core.interruptedInstalls();
 
         Path runtime = root.resolve("runtime");
         UserStore users = new UserStore(runtime.resolve("users.json"));
@@ -491,7 +498,7 @@ public final class Launcher {
         List<String> adopted = core.adoptRunning();
         List<String> failures = core.startAutostart();
         return new Boot(core, panel, List.copyOf(banner), List.copyOf(failures), List.copyOf(adopted),
-                javaExecutable());
+                List.copyOf(interruptedInstalls), javaExecutable());
     }
 
     /**
