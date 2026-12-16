@@ -1,8 +1,11 @@
 # HYDRA Core - architecture
 
-**Status:** stage 1 (subprocess engine). Written 2026-12-11. Supersedes the previous
-`net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken;
-that tree is kept read-only under `reference/hydra/` for ideas only.
+HYDRA Core 1.0.5. The subprocess engine, and every decision in force in this release. It supersedes the
+previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
+is kept read-only under `reference/hydra/` for ideas only.
+
+Every choice below was paid for by a measurement or a failure; where that is so, the measurement is written
+next to it rather than a preference.
 
 ## 1. The environment we are welded to
 
@@ -48,6 +51,8 @@ These are not preferences. Every design decision below follows from them.
 | MariaDB Connector/J 3.4.1 | Speaks the MySQL wire protocol, so it reaches MySQL and MariaDB alike, and it is **LGPL-2.1** - redistributable inside a product, unlike Oracle's Connector/J, which is GPL-2.0 with a FOSS exception that does not cover a commercial build. Its `jna` transitive dependency (five megabytes of native dispatch binaries for nine platforms, for a Unix-socket transport this core never uses) is excluded. |
 | JSON state files, not SQLite | State is a handful of instances. Atomic writes give the durability a database would, without a native library to extract or trust. |
 | ZIP via `java.util.zip` | Backups and archives with no dependency and no shelling out to `tar`/`zip`. |
+| SQLite (a file per database) | The engine that costs nothing: no server to reach, no account to create, no archive to fetch. A plugin opens the file it is given, so provisioning is the file and the path. It is what makes the database screen useful on an install that configured nothing. |
+| One shared `HttpClient` | Every client of its own is a selector thread and a connection pool, and this core fetches from nine places: on an idle panel seven of those selectors were measured alive doing nothing. They share connections, DNS and TLS state anyway, so there is one. |
 | Downloadable Temurin JRE | Instances need Java 8/17/21/25; the host image ships one. Verified SHA-256 downloads into the volume cover the rest, without root - once per version, however many requests ask for it at the same time, and never because somebody merely opened a screen. It is fetched where a download is expected and visible: during an install, or when an operator chooses that version on the startup screen. Starting a server asks for it too, as the last resort, and that is the only request that may wait for one. |
 | SHA-256 verified downloads | Every jar/JRE we fetch from the internet (Paper, Velocity, Adoptium) is checksummed before it is used. A corrupted or swapped artefact must fail loudly. |
 | MariaDB 11.4 LTS `bintar` (local database mode) | The second implementation of `MySqlAdmin`: a database server the core provisions into its own volume and supervises, for an installation with no MySQL host. Fetched from `archive.mariadb.org` against the SHA-256 published beside it, x86_64 only, started on the first database rather than at boot, stopped when the core closes. |
@@ -63,9 +68,12 @@ These are not preferences. Every design decision below follows from them.
     logs/core.log               core log (also mirrored to stdout for the host panel)
     jre/<major>/                portable JREs, checksum-verified
     db/                         local database mode: 11.4.14/ (the MariaDB bintar), data/, the socket, pid and log
-    databases.json              the MySQL databases this core allocated, passwords sealed
+    databases.json              the databases this core allocated, passwords sealed, each with its engine
     users.json, grants.json, invites.json, activity.jsonl, api-keys.json
   instances/<id>/               a real Minecraft server directory (jar, world/, plugins/)
+    .install                    while an install runs; read at boot so an interrupted one is reported
+    .running_pid                while the server runs; the contract that makes a hot update possible
+    databases/<name>.db         a SQLite database: a file the plugin opens, no server involved
   proxy/                        velocity.jar, velocity.toml, forwarding secret
 ```
 
@@ -125,9 +133,16 @@ Path safety rules (every one of them is enforced by a test):
   drains its children's pipes for ever (a closed pipe would kill them) and never stops a server it
   handed over. The container dies with its main process, so nothing here may exit.
 - Local database mode adds one more child, and it obeys the same rules: `mariadbd` is started by the
-  first database request (never at boot), stops on `mariadb-admin shutdown` when the core closes, and
-  writes a pid file of its own so the successor core in a hot update adopts it instead of starting a
-  second one on the same port. An idle installation never pays for it.
+  first database request (never at boot, and its archive is not even fetched until then - the one fetch is
+  shared by every database that ever uses it), stops when the last database is dropped or when no running
+  server has databases and nothing has used it for five minutes, and writes a pid file of its own so the
+  successor core in a hot update adopts it instead of starting a second one on the same port. Its data
+  stays on disk; whatever needs it next starts it again, measured at 967 ms on a host that has run it once.
+- An idle panel gives back what it is holding. A JVM keeps the heap it committed until a collection
+  uncommits it, and an idle panel allocates too little to make one happen: six megabytes of live objects
+  were measured sitting in 254 MB of committed heap. When no server is running and nothing has asked the
+  panel for anything for five minutes, it runs that collection deliberately and says what it gave back
+  (`200 MB of heap was given back`). The pause is never paid by a running server or by an operator.
 
 ## 6. Security
 
@@ -173,10 +188,16 @@ The host publishes **one** game port, so exactly one process may own it: the pro
 Bedrock, Docker/OCI isolation per server, SFTP, egg install scripts, server transfers, multi-node
 clustering, Windows as a runtime host (the code stays portable; the deployment target is Linux).
 
-Per-server MySQL databases used to be on this list. They are wired now, and there are two ways to have
-them: point the core at a MySQL/MariaDB host an operator runs (`database.host`), or let it provision and
-supervise a MariaDB of its own (`database.mode = "local"`). Both are the same panel screen, the same
-statements and the same `DATABASES` permission (see `docs/SOFTWARE.md`).
+Per-server databases used to be on this list. They are wired now, and an operator chooses the engine for each
+one: point the core at a MySQL host an operator runs (`database.host`), let it provision and supervise a
+MariaDB of its own (`database.mode = "local"`), or create a SQLite file inside the server's own folder.
+The panel offers only the engines this configuration can actually create, and a database remembers which one
+serves it. All of them are the same panel screen, the same `DATABASES` permission, and the same statements
+behind a different `MySqlAdmin` implementation (see `docs/SOFTWARE.md`).
+
+PostgreSQL is the obvious fourth and is deliberately not half-built: it has no portable Linux distribution the
+way MariaDB has a bintar, so a local one needs an XZ-packed build and a real instance to verify the statements
+against, and an external one needs a second host configuration.
 
 ## 9. Risks we are not pretending away
 
@@ -207,3 +228,16 @@ child of that process. So a core update is a **handover**, not a restart:
    them) and does nothing else. Its main thread would otherwise return the moment Jetty stops, which
    would end the process and take the container with it - hence the keeper thread, which is the whole
    reason the handover can be hot at all.
+
+Nothing about that needs a jar dropped in by hand any more. The core asks GitHub for its own newest release
+(`docs/API.md`), and an operator updates it from the hosting panel's console:
+
+- `update` checks the published releases and, when one is newer, downloads it, verifies it against the
+  digest GitHub publishes for that asset, hands the panel over as above, and then
+- **leaves the new jar in place of the file this container starts the core from**, keeping the old one beside
+  it as `<name>.previous`. A container restart then starts the new version rather than going back to the
+  old one; where the running jar cannot be moved (a JVM on Windows holds its own), the release keeps its own
+  name, the old core is left untouched, and the console says which file the new core actually runs from.
+- `autoupdate on` makes that happen at every start, on its own thread once the panel is already serving, and
+  writes the choice into `hydra-config.json`; `HYDRA_AUTO_UPDATE` in the host's environment overrides the
+  file, so an egg can decide it in its startup variables.

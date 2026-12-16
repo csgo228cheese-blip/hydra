@@ -1,5 +1,7 @@
 # HYDRA Core
 
+HYDRA Core 1.0.5.
+
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
 
@@ -213,7 +215,7 @@ The core knows where it is published and can say whether a newer release exists.
 API once at startup, in the background, and prints a single line:
 
 ```
-[hydra] version 1.0.1 is running; v1.1.0 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.0
+[hydra] version 1.0.5 is running; v1.1.0 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.0
 ```
 
 The same answer is on the API, and installing that release is the handover above with the download done

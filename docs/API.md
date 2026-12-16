@@ -1,5 +1,7 @@
 # HYDRA Core - the client API
 
+HYDRA Core 1.0.5.
+
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
 second listener to open, no second service to secure, and nothing extra to expose through a hosting

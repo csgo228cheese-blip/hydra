@@ -1,7 +1,7 @@
 # Server software catalogue
 
-How the "download any core" button will work, and what has actually been verified against the
-live providers on **2026-12-11**. Anything not verified is marked as such.
+HYDRA Core 1.0.5. How the install screen works, and what has actually been verified against the
+live providers on **2026-12-11** and again since. Anything not verified is marked as such.
 
 ## 1. Verified sources
 
@@ -115,10 +115,23 @@ bolted on.
    the host's invocation; choosing server software is a different thing and belongs in the
    install UI).
 
-## 6. Databases: what the core needs from a MySQL host
+## 6. Databases: three engines, and what each one needs
 
-The panel's Databases screen is wired, and it does what upstream's panel does: it is a **client** of a
-MySQL-compatible host, configured in `hydra-config.json`:
+An operator chooses the engine for each database, and the panel offers only the ones this configuration can
+actually create. All of them are the same screen, the same `DATABASES` permission and the same names
+(`s<serverId>_<name>`, `u<serverId>_<ten random characters>`); what differs is what has to exist first.
+
+| Engine | Needs | Fetched | Account |
+|---|---|---|---|
+| MariaDB, local mode | nothing outside the volume | the 11.4 LTS bintar, on the first database that asks, **once for all of them** | generated, sealed in `runtime/databases.json` |
+| MySQL | a host an operator runs, named in `hydra-config.json` | nothing | the same, on that host |
+| SQLite | nothing at all | nothing | none: the plugin opens the file |
+
+A database remembers which engine serves it, and the panel shows it next to the host, so a SQLite file is never
+mistaken for a host one can reach. Asking for an engine this core cannot create is refused with the list of the
+ones it can.
+
+A host, when one is configured, is a **client** of a MySQL-compatible server, configured like this:
 
 ```json
 "database": {
@@ -185,11 +198,13 @@ Everything above is unchanged - the same screen, the same statements, the same `
 because all of it lives above `MySqlAdmin` and only the connection underneath differs. What this core
 does with it:
 
-- as soon as a core configured this way starts, it fetches `mariadb-11.4.14-linux-systemd-x86_64.tar.gz`
-  (the **11.4 LTS** bintar) from `archive.mariadb.org` **in the background**, verifies the **SHA-256**
-  published next to it in `sha256sums.txt` before the archive is kept, and unpacks it into
-  `runtime/db/11.4.14/`. This is the one step that takes minutes, and it is taken off the request path so
-  that a first database creation is not answered to a browser that has already given up;
+- the archive is fetched **only when the first database on a local engine asks for it**, never at boot, and the
+  fetch is shared: a second database, and the hundredth, join the preparation that is already running instead of
+  starting another. The dialog shows how far it has got from the core's own byte count, and the create completes
+  by itself when it is ready. The archive is `mariadb-11.4.14-linux-systemd-x86_64.tar.gz` (the **11.4 LTS**
+  bintar) from `archive.mariadb.org`, verified against the **SHA-256** published next to it in `sha256sums.txt`
+  before it is kept, and unpacked into `runtime/db/11.4.14/`. This is the one step that takes minutes, which is
+  why it is taken off the request path;
 - on the first database a server actually creates - and not before - it runs
   `scripts/mariadb-install-db --auth-root-authentication-method=normal --skip-test-db` once into
   `runtime/db/data/`, starts `bin/mariadbd` with everything stated rather than inherited
@@ -200,11 +215,21 @@ does with it:
   passwords in `runtime/databases.json` and the two-factor secrets.
 
 The daemon is what waits for a database that needs it: an installation that never allocates one never
-starts an 87 MB process. The server is stopped by `mariadb-admin shutdown` when the core closes; a crash
-is not hidden - the next request starts it again; and a core update **adopts** the server the previous
-core left running, through its own pid file, rather than starting a second one on the same port. `root`
-is left as `mariadb-install-db` made it (a password the server only accepts over its own loopback), which
-is also the recovery path if the panel's key is ever replaced.
+starts an 87 MB process, and never fetches its archive either. It is stopped when the last database is
+dropped, and when no running server has databases and nothing has used it for five minutes; everything that
+talks to it starts it again (measured: 967 ms on a host that has run it once), so an idle installation pays
+nothing for the feature. A crash is not hidden - the next request starts it again - and a core update
+**adopts** the server the previous core left running, through its own pid file, rather than starting a second
+one on the same port. `root` is left as `mariadb-install-db` made it (a password the server only accepts over
+its own loopback), which is also the recovery path if the panel's key is ever replaced.
+
+### SQLite: the engine that needs nothing
+
+An operator who wants a database for a plugin and has no database host gets one anyway: SQLite needs no server
+to reach and no account to create, so provisioning is the file and the path. It goes to
+`instances/<id>/databases/<name>.db`, inside the server's own folder, which is where a plugin on that server can
+see it - and where it belongs when the server is deleted. Nothing is downloaded, nothing is started, and the
+screen does not need a database host configured at all, which is what makes it useful on a bare install.
 
 **Cost, measured:** the download is **343 MB** (359 741 460 bytes), the unpacked installation **1079 MB**,
 the data directory about **155 MB** before any game data is written, and the idle server costs about

@@ -1,5 +1,7 @@
 # HYDRA panel adaptation
 
+HYDRA Core 1.0.5.
+
 This directory adapts the stock Pterodactyl panel v1.15.3 so it can drive **HYDRA Core** as
 its node daemon instead of Wings. It contains **no vendored panel** - the panel is 12 MB and
 1494 files, so the adaptation ships as five unified diffs plus the contract that documents
