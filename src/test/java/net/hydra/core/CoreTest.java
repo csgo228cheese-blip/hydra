@@ -197,7 +197,7 @@ class CoreTest {
 
         CoreException error = assertThrows(CoreException.class, () -> core.start("survival"));
         assertEquals(CoreException.Kind.INVALID, error.kind());
-        assertTrue(error.getMessage().contains("paper.jar"), "the message must name the missing file: " + error.getMessage());
+        assertTrue(error.getMessage().contains("server.jar"), "the message must name the missing file: " + error.getMessage());
         assertEquals(ServerState.OFFLINE, core.runtime("survival").map(ServerRuntime::state).orElse(ServerState.OFFLINE));
     }
 

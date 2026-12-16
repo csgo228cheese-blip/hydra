@@ -58,7 +58,7 @@ class StartupAndActivityTest {
                         "SERVER_MEMORY", "SERVER_CPU_LIMIT", "SERVER_DISK_LIMIT"),
                 variableKeys(response));
         String command = panel.json(response).getAsJsonObject("meta").get("startup_command").getAsString();
-        assertTrue(command.contains("paper.jar"), command);
+        assertTrue(command.contains("server.jar"), command);
         assertTrue(command.contains("-Xmx1024M"),
                 "the line the panel shows has to be the one that runs, heap ceiling included: " + command);
         assertTrue(command.contains("-XX:ActiveProcessorCount=1"), command);
@@ -156,7 +156,7 @@ class StartupAndActivityTest {
                 "{\"key\":\"SERVER_JARFILE\",\"value\":\"../escape.jar\"}").statusCode());
         assertEquals(422, panel.put("/api/client/servers/survival/startup/variable",
                 "{\"key\":\"NO_SUCH_VARIABLE\",\"value\":\"x\"}").statusCode());
-        assertEquals("paper.jar", panel.core().instances().get(0).jar(), "nothing was changed");
+        assertEquals("server.jar", panel.core().instances().get(0).jar(), "nothing was changed");
     }
 
     @Test

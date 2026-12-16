@@ -71,7 +71,7 @@ class CoreInstallTest {
 
         assertEquals(CoreException.Kind.FAILED, error.kind());
         assertTrue(error.getMessage().contains("does not match"), error.getMessage());
-        assertEquals("paper.jar", core.instances().get(0).jar(), "the instance still points at the old jar");
+        assertEquals("server.jar", core.instances().get(0).jar(), "the instance still points at the old jar");
         assertFalse(Files.exists(core.instanceDirectory("survival").resolve("paper.jar")),
                 "and nothing was installed");
         try (var files = Files.list(core.instanceDirectory("survival"))) {
@@ -86,7 +86,7 @@ class CoreInstallTest {
     void installingOverARunningServerIsRefused(@TempDir Path dir) throws Exception {
         Core core = core(dir);
         core.create(Instance.server("survival", 25566));
-        Files.writeString(core.instanceDirectory("survival").resolve("paper.jar"), "jar");
+        Files.writeString(core.instanceDirectory("survival").resolve("server.jar"), "jar");
         core.start("survival");
         Path source = dir.resolve("new.jar");
         Files.writeString(source, "new bytes");
@@ -138,7 +138,7 @@ class CoreInstallTest {
 
         assertEquals(CoreException.Kind.FAILED, error.kind());
         assertTrue(error.getMessage().contains("download failed"), error.getMessage());
-        assertEquals("paper.jar", core.instances().get(0).jar());
+        assertEquals("server.jar", core.instances().get(0).jar());
         assertFalse(Files.exists(core.instanceDirectory("survival").resolve("paper.jar")));
     }
 

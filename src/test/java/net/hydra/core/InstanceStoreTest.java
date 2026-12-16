@@ -163,7 +163,7 @@ class InstanceStoreTest {
         Path file = dir.resolve("state.json");
         Files.writeString(file, """
                 {"version":1,"futureTopLevel":42,"instances":[
-                  {"id":"survival","name":"Server survival","jar":"paper.jar","javaVersion":"21","memoryMb":1024,
+                  {"id":"survival","name":"Server survival","jar":"server.jar","javaVersion":"21","memoryMb":1024,
                    "cpus":1,"port":25566,"role":"SERVER","bind":"LOOPBACK",
                    "somethingNew":["a","b"]}
                 ]}""");

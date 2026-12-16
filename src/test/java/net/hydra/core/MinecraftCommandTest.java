@@ -33,7 +33,7 @@ class MinecraftCommandTest {
                         "-Dterminal.jline=false",
                         "-Dterminal.ansi=true",
                         "-jar",
-                        "paper.jar",
+                        "server.jar",
                         "nogui"),
                 MinecraftCommand.build(JAVA, Instance.server("survival", 25566)));
     }

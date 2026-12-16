@@ -35,7 +35,10 @@ public final class PanelServer implements AutoCloseable {
         connector = new ServerConnector(server);
         connector.setHost(host);
         connector.setPort(port);
-        connector.setIdleTimeout(Duration.ofMinutes(2).toMillis());
+        // A file goes up as one multipart body, and an upload over a slow link is silent for far longer than a
+        // request is: two minutes cut a 70 MB upload at eighty percent, and what the interface showed was Jetty's
+        // "bad multipart" for the half-written body. Ten minutes is the patience an upload needs.
+        connector.setIdleTimeout(Duration.ofMinutes(10).toMillis());
         server.addConnector(connector);
 
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.NO_SESSIONS);

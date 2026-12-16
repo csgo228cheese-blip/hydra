@@ -4101,12 +4101,40 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         return false;
     }
 
+    /**
+     * Refuses a start when the jar the server is pointed at is not there yet, with the reason an operator can act
+     * on: an install that is still running is not a missing jar, and one that failed is a reinstall.
+     */
+    private boolean refuseStartWithoutCore(HttpServletResponse response, Instance instance) throws IOException {
+        if (instance.jar() == null || instance.jar().isEmpty()) {
+            return false;
+        }
+        if (java.nio.file.Files.isRegularFile(core.instanceDirectory(instance).resolve(instance.jar()))) {
+            return false;
+        }
+        String software = instance.software().isEmpty() ? ""
+                : instance.software() + " " + instance.softwareVersion();
+        if (installing.containsKey(instance.id())) {
+            fail(response, 409, "ConflictHttpException", "The install of " + software + " is still running: this"
+                    + " server starts as soon as it has its jar, and its console shows how far the install has got.");
+        } else if (!software.isEmpty()) {
+            fail(response, 409, "ConflictHttpException", "The install of " + software + " did not finish, so this"
+                    + " server has no jar to start: reinstall it from this server's Settings screen.");
+        } else {
+            fail(response, 409, "ConflictHttpException", "This server has no jar: upload one into its folder and"
+                    + " name it in Startup, or reinstall it.");
+        }
+        return true;
+    }
     private void power(HttpServletResponse response, Instance instance, String body, PanelTokens.Session who,
                        HttpServletRequest request) throws IOException {
         String signal = string(body, "signal", "");
         try {
             switch (signal) {
                 case "start" -> {
+                    if (refuseStartWithoutCore(response, instance)) {
+                        return;
+                    }
                     ensureLocalDatabaseFor(instance);
                     warnWhenPaperStillNeedsItsVanillaJar(instance);
                     core.start(instance.id());

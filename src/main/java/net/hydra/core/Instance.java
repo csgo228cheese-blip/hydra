@@ -146,7 +146,7 @@ public record Instance(
 
     /** A backend server reachable only through the proxy. */
     public static Instance server(String id, int port) {
-        return new Instance(id, "Server " + id, "paper.jar", "21", 1024, 1, port, "", "",
+        return new Instance(id, "Server " + id, "server.jar", "21", 1024, 1, port, "", "",
                 Role.SERVER, Bind.LOOPBACK, false);
     }
 
