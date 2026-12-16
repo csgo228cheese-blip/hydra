@@ -137,6 +137,37 @@ behind. Its console is read from the log file the server writes anyway, and its 
 so a player never sees the update. The old process stays resident as the container's keeper, because
 the container dies with it.
 
+## Updates from GitHub
+
+The core knows where it is published and can say whether a newer release exists. It asks GitHub's release
+API once at startup, in the background, and prints a single line:
+
+```
+[hydra] version 1.0.1 is running; v1.1.0 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.0
+```
+
+The same answer is on the API, and installing that release is the handover above with the download done
+for you:
+
+```
+curl -s http://<node>:<port>/api/client/system/updates \
+  -H "Authorization: Bearer ptlc_..."
+
+curl -X POST http://<node>:<port>/api/client/system/updates \
+  -H "Authorization: Bearer ptlc_..." -H "Content-Type: application/json" \
+  -d '{"confirmed": true}'
+```
+
+The jar is downloaded from the release and checked against the digest GitHub publishes for that file, so a
+download that arrives short or altered is refused before it can become the process the container runs.
+Both calls are for administrators, and the result of a check is remembered for ten minutes rather than
+asked again on every page. Nothing about the panel depends on any of it: a core that cannot reach GitHub
+says why and carries on serving.
+
+A release is published from this repository as a tag, a jar built from that tag, and a release whose asset
+is that jar. The version a core reports is `Launcher.VERSION`, and the repository it reads is
+`Updates.DEFAULT_REPOSITORY`.
+
 ## API
 
 The client API lives on the panel's port. Make a key under `Account` then `API Credentials`, and:

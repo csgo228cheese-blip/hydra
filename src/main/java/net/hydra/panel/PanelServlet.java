@@ -160,6 +160,16 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
     }
 
     /**
+     * The newest release of this core, when the launcher knows where it is published. Wired like the updater,
+     * because it is optional: a core started without it simply has nothing to say about newer versions.
+     */
+    private volatile net.hydra.core.Updates updates;
+
+    public void onUpdates(net.hydra.core.Updates check) {
+        this.updates = check;
+    }
+
+    /**
      * The plans that have been read but not yet installed, so the warning an operator is shown and the thing
      * that then runs are the same pack - and so the archive is not downloaded twice.
      */
@@ -868,6 +878,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             case "/api/client/modpacks/search" -> modpackSearch(request, response, who);
             case "/api/client/modpacks/plan" -> modpackPreview(request, response, who);
             case "/api/client/system/update" -> systemUpdate(request, response, who);
+            case "/api/client/system/updates" -> systemUpdates(request, response, who);
             case "/api/client/backups/orphans" -> deleteOrphanBackups(response, who, request);
             case "/api/client/databases/orphans" -> deleteOrphanDatabases(response, who, request);
             case "/api/client/invites" -> invitesApi(request, response, who);
@@ -1346,6 +1357,150 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         }, "hydra-core-update");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    /**
+     * `GET /api/client/system/updates` reports what the published releases say, and `POST` updates this core to
+     * the newest of them: the jar is downloaded from the release, verified against the digest GitHub publishes
+     * for that asset, and then handed over to the same in-place update a jar uploaded by hand goes through.
+     *
+     * <p>None of it is required for the panel to work. A core that cannot reach GitHub answers with the reason
+     * and everything else in the panel is unaffected.
+     */
+    private void systemUpdates(HttpServletRequest request, HttpServletResponse response, PanelTokens.Session who)
+            throws IOException {
+        if (!who.isAdmin()) {
+            fail(response, 403, "AccessDeniedHttpException", "Only an administrator can update the core.");
+            return;
+        }
+        net.hydra.core.Updates check = updates;
+        if (check == null) {
+            fail(response, 503, "ServiceUnavailableException", "This core does not know where it is published, so"
+                    + " it cannot check for newer versions.");
+            return;
+        }
+        if ("POST".equals(request.getMethod())) {
+            updateFromGithub(request, response, who, check);
+            return;
+        }
+        if (!"GET".equals(request.getMethod())) {
+            fail(response, 405, "MethodNotAllowedHttpException", "This method is not supported.");
+            return;
+        }
+        // Ten minutes: an operator who reloads, or a script that polls, is answered from memory rather than by
+        // asking GitHub again.
+        check.checkIfStale(java.time.Duration.ofMinutes(10));
+        JsonObject answer = new JsonObject();
+        answer.addProperty("object", "core_updates");
+        answer.addProperty("repository", check.repository());
+        answer.addProperty("current", check.current());
+        answer.addProperty("checked_at", check.checkedAt());
+        if (check.error() != null) {
+            answer.addProperty("error", check.error());
+        }
+        check.latest().ifPresent(release -> {
+            answer.add("latest", releaseObject(release));
+            answer.addProperty("update_available", check.newer(release));
+        });
+        json(response, 200, answer);
+    }
+
+    /** The half of the update check that downloads a release and hands the core over to it. */
+    private void updateFromGithub(HttpServletRequest request, HttpServletResponse response, PanelTokens.Session who,
+                                  net.hydra.core.Updates check) throws IOException {
+        CoreUpdater updater = coreUpdater;
+        if (updater == null) {
+            fail(response, 503, "ServiceUnavailableException", "This core cannot replace itself: it was started"
+                    + " with a launcher that does not support it.");
+            return;
+        }
+        JsonObject body;
+        try {
+            body = body(request);
+        } catch (IOException e) {
+            fail(response, 422, "InvalidRequestException", e.getMessage());
+            return;
+        }
+        if (!body.has("confirmed") || !body.get("confirmed").getAsBoolean()) {
+            fail(response, 409, "ConflictHttpException", "Updating the core from GitHub is confirmed by hand: send"
+                    + " \"confirmed\": true. No Minecraft server is stopped by it, and the panel comes back on the"
+                    + " same port a few seconds later.");
+            return;
+        }
+        check.checkIfStale(java.time.Duration.ofMinutes(10));
+        net.hydra.core.Updates.Release release = check.available().orElse(null);
+        if (release == null) {
+            fail(response, 409, "ConflictHttpException", check.error() != null
+                    ? "the update check could not answer: " + check.error()
+                    : "version " + check.current() + " is already the newest release");
+            return;
+        }
+        java.nio.file.Path file;
+        try {
+            file = check.download(release);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail(response, 503, "ServiceUnavailableException", "the request was interrupted");
+            return;
+        } catch (IOException e) {
+            fail(response, 502, "BadGatewayHttpException", "the release could not be downloaded: " + e.getMessage());
+            return;
+        }
+        String name = file.getFileName().toString();
+        try {
+            Refusal refusal = updater.refuse(name);
+            if (refusal != null) {
+                fail(response, refusal.status(), refusal.type(), refusal.detail());
+                return;
+            }
+        } catch (RuntimeException e) {
+            fail(response, 500, "ServerErrorException", "the jar could not be checked: " + e.getMessage());
+            return;
+        }
+        activity.record("system:core.update", "Started a core update to " + release.tag() + " from GitHub",
+                actorOf(who, request), null, Map.of("version", release.version(), "asset", name));
+        JsonObject answer = new JsonObject();
+        answer.addProperty("object", "core_update");
+        answer.addProperty("file", name);
+        answer.addProperty("version", release.version());
+        answer.addProperty("status", "the new core is being started; this panel answers this request and then"
+                + " hands the port over for a few seconds");
+        json(response, 202, answer);
+        Thread worker = new Thread(() -> {
+            net.hydra.core.HotUpdate.Outcome outcome = null;
+            try {
+                outcome = updater.update(name, line -> System.out.println("[hydra] " + line));
+            } catch (RuntimeException e) {
+                System.out.println("[hydra] the core update failed: " + e);
+            }
+            System.out.println("[hydra] core update to " + release.tag() + " "
+                    + (outcome != null && outcome.success() ? "succeeded: " : "failed: ")
+                    + (outcome == null ? "see above" : outcome.message()));
+        }, "hydra-core-update");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** One release, in the shape the interface and a script can both read. */
+    private static JsonObject releaseObject(net.hydra.core.Updates.Release release) {
+        JsonObject object = new JsonObject();
+        object.addProperty("tag", release.tag());
+        object.addProperty("version", release.version());
+        object.addProperty("name", release.name());
+        object.addProperty("html_url", release.htmlUrl());
+        object.addProperty("published_at", release.publishedAt());
+        object.addProperty("notes", release.notes());
+        net.hydra.core.Updates.Asset asset = release.asset();
+        if (asset != null) {
+            JsonObject jar = new JsonObject();
+            jar.addProperty("name", asset.name());
+            jar.addProperty("url", asset.url());
+            jar.addProperty("size", asset.size());
+            jar.addProperty("sha256", asset.sha256());
+            jar.addProperty("verifiable", asset.verifiable());
+            object.add("jar", jar);
+        }
+        return object;
     }
 
     /** `/api/client/servers/{id}/modpack/plan` and `/install`. */

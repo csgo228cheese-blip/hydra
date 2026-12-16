@@ -38,6 +38,16 @@ final class PanelTestKit implements AutoCloseable {
     static final String OWNER = "operator";
     static final String PASSWORD = "a password from the config";
 
+    /**
+     * What the stand-in GitHub answers for the update check: a release far newer than anything this core runs,
+     * with an asset that cannot be downloaded.
+     */
+    static final String CANNED_RELEASE = "{\"tag_name\":\"v9.9.9\",\"name\":\"HYDRA Core 9.9.9\","
+            + "\"body\":\"what changed in it\",\"published_at\":\"2027-01-01T00:00:00Z\","
+            + "\"html_url\":\"https://example.invalid/releases/tag/v9.9.9\",\"assets\":[{"
+            + "\"name\":\"hydra-core-9.9.9.jar\",\"browser_download_url\":\"https://example.invalid/hydra.jar\","
+            + "\"size\":1234,\"digest\":\"sha256:abcdef\"}]}";
+
     private final Core core;
     private final UserStore users;
     private final GrantStore grants;
@@ -124,10 +134,27 @@ final class PanelTestKit implements AutoCloseable {
         ApiKeys apiKeys = new ApiKeys(root.resolve("runtime/api-keys.json"));
         SoftwareCatalog software = catalogue;
         PanelTokens tokens = new PanelTokens(SECRET, Duration.ofHours(1));
-        PanelServer server = new PanelServer("127.0.0.1", 0,
-                new PanelServlet(core, config, users, grants, invites, activity, software, backups, tokens, new Authorizer(grants), new WebAssets(),
-                        Duration.ofHours(1), SECRET, marketplace, schedules, apiKeys, null, sql),
-                core, SECRET);
+        PanelServlet servlet = new PanelServlet(core, config, users, grants, invites, activity, software, backups, tokens, new Authorizer(grants), new WebAssets(),
+                Duration.ofHours(1), SECRET, marketplace, schedules, apiKeys, null, sql);
+        // The update check is wired the way the launcher wires it, with GitHub replaced by a canned answer: a
+        // screen test must never turn into a request to the internet, and the endpoint still has to be the real
+        // one. The release it names is deliberately far in the future, so "an update is available" is what the
+        // endpoint answers.
+        servlet.onUpdates(new net.hydra.core.Updates("someone/hydra", "1.0.0", root, url -> CANNED_RELEASE));
+        // A core that can replace itself, so that the answers this endpoint gives about updating are the ones a
+        // real deployment gives. It never updates anything: the release above cannot be downloaded.
+        servlet.onCoreUpdate(new PanelServlet.CoreUpdater() {
+            @Override
+            public PanelServlet.Refusal refuse(String file) {
+                return null;
+            }
+
+            @Override
+            public net.hydra.core.HotUpdate.Outcome update(String file, java.util.function.Consumer<String> log) {
+                return new net.hydra.core.HotUpdate.Outcome(false, "this stand-in does not update anything", 0L);
+            }
+        });
+        PanelServer server = new PanelServer("127.0.0.1", 0, servlet, core, SECRET);
         server.start();
         HttpClient http = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
         return new PanelTestKit(core, users, grants, invites, activity, schedules, server, http, apiKeys,

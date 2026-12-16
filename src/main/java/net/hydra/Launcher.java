@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.0.1";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -118,8 +118,39 @@ public final class Launcher {
             System.out.println("[hydra] " + interrupted);
         }
         System.out.println("[hydra] ready. Servers stay up until this process exits.");
+        // Asked once, in the background: the panel is already serving, and a GitHub that is slow or blocked must
+        // not delay a core that is ready.
+        Thread updateCheck = new Thread(() -> reportUpdate(bootRef.get()), "hydra-update-check");
+        updateCheck.setDaemon(true);
+        updateCheck.start();
         watchConsole(shutdown);
         bootRef.get().panel().join();
+    }
+
+    /**
+     * Says once whether a newer release of this core exists.
+     *
+     * <p>It is a line in the log and nothing more: the panel works without it, and an operator who cannot reach
+     * GitHub is told why rather than left comparing version numbers by hand.
+     */
+    private static void reportUpdate(Boot boot) {
+        net.hydra.core.Updates check = boot.updates();
+        try {
+            check.checkNow();
+            net.hydra.core.Updates.Release release = check.latest().orElse(null);
+            if (release == null) {
+                System.out.println("[hydra] the update check did not answer: " + check.error());
+            } else if (check.newer(release)) {
+                System.out.println("[hydra] version " + VERSION + " is running; " + release.tag()
+                        + " is the newest release: " + release.htmlUrl());
+                System.out.println("[hydra] it can be installed without stopping a server: POST"
+                        + " /api/client/system/updates with {\"confirmed\": true}");
+            } else {
+                System.out.println("[hydra] version " + VERSION + " is the newest release");
+            }
+        } catch (RuntimeException e) {
+            System.out.println("[hydra] the update check did not answer: " + e);
+        }
     }
 
     /**
@@ -328,8 +359,8 @@ public final class Launcher {
      * to print, and which servers refused to start.
      */
     public record Boot(Core core, PanelServer panel, List<String> banner, List<String> failures,
-                       List<String> adopted, List<String> interruptedInstalls, Path javaExecutable)
-            implements AutoCloseable {
+                       List<String> adopted, List<String> interruptedInstalls, net.hydra.core.Updates updates,
+                       Path javaExecutable) implements AutoCloseable {
 
         @Override
         public void close() {
@@ -408,6 +439,11 @@ public final class Launcher {
         PanelServlet servlet = new PanelServlet(
                 core, config, users, grants, invites, activity, software, backups, tokens, authorizer, new WebAssets(),
                 SESSION_LIFETIME, panelSecret, marketplace, schedules, apiKeys, modpacks);
+        // Where newer versions of this core are published, so that the panel can answer "is there an update"
+        // rather than leaving an operator to compare version numbers by hand.
+        net.hydra.core.Updates updates = new net.hydra.core.Updates(
+                net.hydra.core.Updates.DEFAULT_REPOSITORY, VERSION, root);
+        servlet.onUpdates(updates);
         PanelServer panel = new PanelServer(config.listenHost(), config.listenPort(), servlet, core, panelSecret);
         // A core configured to run its own database server fetches it now, in the background, so the first
         // database a server creates does not wait ten minutes on a request the browser has abandoned. The
@@ -498,7 +534,7 @@ public final class Launcher {
         List<String> adopted = core.adoptRunning();
         List<String> failures = core.startAutostart();
         return new Boot(core, panel, List.copyOf(banner), List.copyOf(failures), List.copyOf(adopted),
-                List.copyOf(interruptedInstalls), javaExecutable());
+                List.copyOf(interruptedInstalls), updates, javaExecutable());
     }
 
     /**
