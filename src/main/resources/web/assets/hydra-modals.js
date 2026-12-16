@@ -1067,7 +1067,116 @@
         template.parentNode.insertBefore(card, template.nextSibling);
     }
 
-        // ------------------------------------------------------------------ databases
+        // ------------------------------------------------------------------ the administration section
+
+    function statCard(title, big, small) {
+        var card = element('div', 'rounded bg-neutral-800 border border-neutral-700 p-4');
+        card.appendChild(element('p', 'text-xs uppercase text-neutral-400', title));
+        card.appendChild(element('p', 'text-2xl mt-1', big));
+        card.appendChild(element('p', 'text-xs text-neutral-400 mt-1', small));
+        return card;
+    }
+
+    function megabytes(bytes) {
+        var value = Number(bytes || 0) / (1024 * 1024);
+        return value >= 1024 ? (value / 1024).toFixed(2) + ' GiB' : value.toFixed(1) + ' MiB';
+    }
+
+    function adminTable(title, headers, rows) {
+        var block = element('div', 'mt-8');
+        block.appendChild(element('h2', 'text-lg', title));
+        if (!rows.length) {
+            block.appendChild(element('p', C.help, 'Nothing here yet.'));
+            return block;
+        }
+        var table = element('table', 'w-full text-sm mt-2');
+        var head = element('tr', 'text-left text-xs uppercase text-neutral-400');
+        headers.forEach(function (label) { head.appendChild(element('th', 'py-2', label)); });
+        table.appendChild(element('thead')).appendChild(head);
+        var bodyElement = element('tbody');
+        rows.forEach(function (cells) {
+            var row = element('tr', 'border-t border-neutral-700');
+            cells.forEach(function (value) { row.appendChild(element('td', 'py-2 pr-4', value)); });
+            bodyElement.appendChild(row);
+        });
+        table.appendChild(bodyElement);
+        block.appendChild(table);
+        return block;
+    }
+
+    /**
+     * The header's administration section: what this core runs and what it has handed out.
+     *
+     * <p>It is drawn inside the panel application, out of the interface's own dialog and classes, because that is the
+     * only way for it to be part of it at all - their stylesheets are shipped inside their JavaScript, so a page of
+     * ours could never share their look. The header stays theirs, the section stays where they put it, and this fills
+     * it with the core's own numbers.
+     */
+    function adminScreen() {
+        if (document.getElementById('hydra-admin-open')) {
+            return;
+        }
+        fetch('/api/client/admin', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .then(function (response) {
+                return response.json().then(function (payload) {
+                    if (!response.ok) {
+                        throw new Error(detailOf(payload, 'the administration data could not be read: ' + response.status));
+                    }
+                    return payload;
+                });
+            })
+            .then(function (data) {
+                var view = dialog('Admin');
+                view.panel.setAttribute('style', 'max-width:74rem;width:74rem');
+                view.body.setAttribute('style', 'display:block;max-height:70vh;overflow-y:auto');
+                var cards = element('div', 'grid grid-cols-2 md:grid-cols-4 gap-4');
+                cards.appendChild(statCard('Servers', data.servers_running + ' running', data.servers_total + ' in total'));
+                cards.appendChild(statCard('Databases',
+                    data.databases_configured ? data.databases_total + ' allocated' : 'not configured',
+                    data.databases_configured ? 'up to ' + data.databases_per_server + ' per server'
+                        : 'set database.host in hydra-config.json'));
+                cards.appendChild(statCard('Backups', data.backups_total + ' kept', megabytes(data.backup_bytes)));
+                cards.appendChild(statCard('Accounts', data.accounts.length + ' accounts',
+                    data.invites.length + ' invitation codes'));
+                view.body.appendChild(cards);
+                view.body.appendChild(adminTable('Servers',
+                    ['Server', 'State', 'Software', 'Limits', 'Port', 'Start on boot'],
+                    (data.servers || []).map(function (row) {
+                        return [row.name + ' (' + row.id + ')', row.state, row.software || '-',
+                            row.memory_mb + ' MB, ' + row.cpus + ' cores, '
+                                + (row.disk_mb ? row.disk_mb + ' MB disk' : 'no disk limit'),
+                            String(row.port), row.autostart ? 'yes' : 'no'];
+                    })));
+                view.body.appendChild(adminTable('Databases',
+                    ['Database', 'Engine', 'Server', 'Endpoint', 'Username', 'Connections from'],
+                    (data.databases || []).map(function (row) {
+                        return [row.name, row.engine, row.server, row.endpoint, row.username, row.remote];
+                    })));
+                view.body.appendChild(adminTable('Accounts',
+                    ['Username', 'Email', 'Role', 'Two-factor'],
+                    (data.accounts || []).map(function (row) {
+                        return [row.username + (row.owner ? ' (owner)' : ''), row.email || '-',
+                            row.admin ? 'administrator' : 'user', row.two_factor ? 'yes' : 'no'];
+                    })));
+                view.body.appendChild(adminTable('Invitations',
+                    ['Code', 'Uses left', 'Expires', 'Usable'],
+                    (data.invites || []).map(function (row) {
+                        return [row.code, row.uses_left < 0 ? 'unlimited' : String(row.uses_left),
+                            row.expires_at ? new Date(row.expires_at).toLocaleString() : 'never',
+                            row.usable ? 'yes' : 'spent or withdrawn'];
+                    })));
+                view.body.appendChild(adminTable('Recent activity',
+                    ['When', 'Who', 'What', 'Where'],
+                    (data.activity || []).map(function (row) {
+                        return [new Date(row.when).toLocaleString(), row.actor || '-', row.description, row.server || '-'];
+                    })));
+                view.addButton('Close', C.text, function () { view.close(); });
+            })
+            .catch(function (error) {
+                window.alert(String(error));
+            });
+    }
+    // ------------------------------------------------------------------ databases
 
     /**
      * What the core can hand out as a database, each with the state of its own engine.
@@ -1271,6 +1380,9 @@
         installDeleteCard();
         installAutostartCard();
         bindDatabaseButton();
+        if (new URLSearchParams(window.location.search).has('hydra-admin')) {
+            adminScreen();
+        }
     }
 
     window.hydraNewServer = newServer;

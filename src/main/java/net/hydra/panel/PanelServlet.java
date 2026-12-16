@@ -362,6 +362,17 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 return;
             }
             if (path.equals("/admin")) {
+                // A browser is sent into the panel application, to the section its own header links to: the screen is
+                // rendered there, out of the interface's own components, because their stylesheets are shipped inside
+                // their JavaScript and a page of ours could never share their look. Anything that is not a browser -
+                // a script, a link checker - still gets the server-rendered page below, which is also what makes this
+                // section readable with JavaScript turned off.
+                String accepts = request.getHeader("Accept");
+                if (accepts != null && accepts.contains("text/html")) {
+                    response.setStatus(302);
+                    response.setHeader("Location", "/?hydra-admin=1");
+                    return;
+                }
                 adminPage(request, response);
                 return;
             }
@@ -946,6 +957,14 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             case "/api/client/system/updates" -> systemUpdates(request, response, who);
             case "/api/client/backups/orphans" -> deleteOrphanBackups(response, who, request);
             case "/api/client/databases/engines" -> databaseEngines(response, who);
+            case "/api/client/admin" -> {
+                if (!who.isAdmin()) {
+                    fail(response, 403, "AccessDeniedHttpException", "Only an administrator may see everything"
+                            + " this core runs and has handed out.");
+                    return;
+                }
+                adminOverview(response);
+            }
             case "/api/client/databases/orphans" -> deleteOrphanDatabases(response, who, request);
             case "/api/client/invites" -> invitesApi(request, response, who);
             case "/api/client/account" -> json(response, 200, account(who));
@@ -2287,6 +2306,114 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         }
         response.setStatus(302);
         response.setHeader("Location", "/");
+    }
+
+    /**
+     * Everything the administration screen shows, in one answer.
+     *
+     * <p>The screen is part of the panel's own interface, so this is one round trip for it: what this core runs, what
+     * it has handed out, and what has happened lately. Administrators only, because all of it is other people's.
+     */
+    private void adminOverview(HttpServletResponse response) throws IOException {
+        JsonObject answer = new JsonObject();
+        List<Instance> instances = core.instances();
+        int live = (int) instances.stream()
+                .filter(instance -> core.runtime(instance.id()).map(ServerRuntime::isAlive).orElse(false))
+                .count();
+        answer.addProperty("servers_running", live);
+        answer.addProperty("servers_total", instances.size());
+
+        JsonArray servers = new JsonArray();
+        for (Instance instance : instances) {
+            JsonObject row = new JsonObject();
+            row.addProperty("id", instance.id());
+            row.addProperty("name", instance.name());
+            row.addProperty("state", core.runtime(instance.id())
+                    .map(runtime -> runtime.state().name().toLowerCase(Locale.ROOT)).orElse("offline"));
+            row.addProperty("memory_mb", instance.memoryMb());
+            row.addProperty("cpus", instance.cpus());
+            row.addProperty("disk_mb", instance.diskMb());
+            row.addProperty("port", instance.port());
+            row.addProperty("autostart", instance.autostart());
+            row.addProperty("software", instance.software().isEmpty() ? ""
+                    : instance.software() + " " + instance.softwareVersion());
+            servers.add(row);
+        }
+        answer.add("servers", servers);
+
+        List<Database> allocated = databases.all();
+        answer.addProperty("databases_total", allocated.size());
+        answer.addProperty("databases_configured", databasesConfigured());
+        answer.addProperty("databases_per_server", config.database().limitPerServer());
+        answer.addProperty("database_host", config.database().isConfigured()
+                ? config.database().publicHostOr(config.publicAddress()) + ":" + config.database().publicPort()
+                : "");
+        JsonArray databases = new JsonArray();
+        for (Database database : allocated) {
+            JsonObject row = new JsonObject();
+            row.addProperty("id", database.id());
+            row.addProperty("name", database.name());
+            row.addProperty("server", database.instanceId());
+            row.addProperty("engine", database.engineId());
+            row.addProperty("endpoint", database.host() + ":" + database.port());
+            row.addProperty("username", database.username());
+            row.addProperty("remote", database.remote());
+            row.addProperty("created_at", database.createdAtMillis());
+            databases.add(row);
+        }
+        answer.add("databases", databases);
+
+        int backupCount = 0;
+        long backupBytes = 0;
+        try {
+            for (String id : backups.idsWithBackups()) {
+                backupCount += backups.list(id).size();
+                backupBytes += backups.sizeOf(id);
+            }
+        } catch (IOException ignored) {
+            // A backup directory that cannot be read is not a reason to fail the screen.
+        }
+        answer.addProperty("backups_total", backupCount);
+        answer.addProperty("backup_bytes", backupBytes);
+
+        List<UserStore.User> accounts = users.all();
+        JsonArray people = new JsonArray();
+        for (UserStore.User account : accounts) {
+            JsonObject row = new JsonObject();
+            row.addProperty("username", account.username());
+            row.addProperty("email", account.email());
+            row.addProperty("owner", account.owner());
+            row.addProperty("admin", account.role() == UserStore.Role.ADMIN);
+            row.addProperty("two_factor", account.hasTwoFactor());
+            row.addProperty("created_at", account.createdAt());
+            people.add(row);
+        }
+        answer.add("accounts", people);
+
+        List<InviteStore.Invite> codes = invites.all();
+        JsonArray invitations = new JsonArray();
+        for (InviteStore.Invite invite : codes) {
+            JsonObject row = new JsonObject();
+            row.addProperty("code", invite.code());
+            row.addProperty("uses_left", invite.maxUses() == 0 ? -1 : invite.remainingUses());
+            row.addProperty("expires_at", invite.expiresAtMillis());
+            row.addProperty("usable", invite.isUsable(System.currentTimeMillis()));
+            invitations.add(row);
+        }
+        answer.add("invites", invitations);
+
+        JsonArray entries = new JsonArray();
+        for (ActivityLog.Entry entry : activity.recent("", 25)) {
+            JsonObject row = new JsonObject();
+            row.addProperty("event", entry.event());
+            row.addProperty("description", entry.description());
+            row.addProperty("server", entry.serverId());
+            row.addProperty("when", entry.timestampMillis());
+            row.addProperty("actor", entry.actorUsername());
+            entries.add(row);
+        }
+        answer.add("activity", entries);
+        json(response, 200, answer);
     }
 
     /**

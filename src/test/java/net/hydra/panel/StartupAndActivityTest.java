@@ -323,4 +323,25 @@ class StartupAndActivityTest {
         assertTrue(refused.body().contains("not a yes or a no"), refused.body());
     }
 
+
+    /**
+     * The administration section is part of the panel application, so it asks the core for everything it shows in
+     * one call, and only an administrator gets an answer.
+     */
+    @Test
+    void theAdministrationOverviewCarriesWhatTheSectionShows(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+
+        HttpResponse<String> answer = panel.get("/api/client/admin");
+
+        assertEquals(200, answer.statusCode(), answer.body());
+        JsonObject data = panel.json(answer);
+        assertEquals(1, data.get("servers_total").getAsInt());
+        assertTrue(data.has("accounts") && data.has("invites") && data.has("activity"), answer.body());
+        assertEquals("survival", data.getAsJsonArray("servers").get(0).getAsJsonObject().get("id").getAsString());
+        assertTrue(data.getAsJsonArray("accounts").get(0).getAsJsonObject().get("owner").getAsBoolean(),
+                "the first account is the owner's");
+    }
 }
