@@ -36,7 +36,7 @@ import java.util.stream.Stream;
  * <p>What it costs is stated rather than hidden, because the operator did not ask for a daemon: the
  * download is about 343 MB, the unpacked installation about 1.1 GB, and the running server idles
  * around 87 MB of resident memory. The download and unpacking start in the background as soon as a core
- * is configured for it (see {@link #warmUp()}), because minutes of it do not belong on a request the
+ * is configured for it (see {@link #prepareAsync()}), because minutes of it do not belong on a request the
  * browser will abandon; the server itself - the 87 MB - is created and started only by the first database
  * that actually needs it, and stopped again when the core closes.
  *
@@ -97,7 +97,10 @@ public final class LocalMariaDb {
          * else - no data directory, no process. This is the slow part (minutes, and 343 MB), and it is
          * separated so it can be done off a request path and never while the core is closing.
          */
-        void download() throws IOException;
+        void download(java.util.function.LongConsumer progress) throws IOException;
+
+        /** True when the installation is already unpacked and usable, without starting anything. */
+        boolean isInstalled();
 
         /** Creates the data directory and its system tables if they are not already there. */
         void initialise() throws IOException;
@@ -218,6 +221,87 @@ public final class LocalMariaDb {
         return engine.isRunning();
     }
 
+    /** What the installation of the local engine is doing right now. */
+    public enum State {
+        /** Nothing has asked for it yet. */
+        IDLE,
+        /** The archive is being fetched and unpacked, once, in the background. */
+        FETCHING,
+        /** It is unpacked and usable; the server starts when the first database needs it. */
+        READY,
+        /** The fetch failed, and {@link #preparationError()} says why. */
+        FAILED
+    }
+
+    /** The size of the archive an operator is told to expect, so that a progress bar has something to fill. */
+    public static final long EXPECTED_ARCHIVE_BYTES = 343L * 1024 * 1024;
+
+    private volatile State state = State.IDLE;
+    private volatile long receivedBytes;
+    private volatile long totalBytes = EXPECTED_ARCHIVE_BYTES;
+    private volatile String preparationError = "";
+
+    public State state() {
+        return state;
+    }
+
+    /** How much of the archive has arrived, for the bar an operator watches. */
+    public long receivedBytes() {
+        return receivedBytes;
+    }
+
+    public long totalBytes() {
+        return totalBytes;
+    }
+
+    public String preparationError() {
+        return preparationError;
+    }
+
+    /** Whether the installation is unpacked and usable, without starting anything. */
+    public boolean isReady() {
+        return state == State.READY || engine.isInstalled();
+    }
+
+    /**
+     * Prepares the installation in the background and answers the state right now.
+     *
+     * <p>This is what an operator asks for when they create their first database on a local engine: the archive
+     * takes minutes, so it happens off the request and the panel watches {@link #receivedBytes()} grow. A second
+     * caller, and the hundredth database, joins the preparation already running, so an engine is fetched once and
+     * never once per database.
+     */
+    public synchronized State prepareAsync() {
+        if (isReady()) {
+            state = State.READY;
+            return state;
+        }
+        if (state == State.FETCHING) {
+            return state;
+        }
+        state = State.FETCHING;
+        receivedBytes = 0;
+        totalBytes = EXPECTED_ARCHIVE_BYTES;
+        preparationError = "";
+        Thread worker = new Thread(() -> {
+            try {
+                System.out.println("[hydra] fetching the local database engine; this happens once");
+                engine.download(bytes -> receivedBytes = bytes);
+                receivedBytes = totalBytes;
+                state = State.READY;
+                System.out.println("[hydra] the local database engine is ready; its server starts with the first"
+                        + " database that needs it");
+            } catch (IOException | RuntimeException e) {
+                state = State.FAILED;
+                preparationError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                System.out.println("[hydra] the local database engine could not be fetched: " + preparationError);
+            }
+        }, "hydra-database-fetch");
+        worker.setDaemon(true);
+        worker.start();
+        return state;
+    }
+
     /**
      * Makes the server usable, once: downloads and unpackages it if needed, initialises it if needed,
      * starts it if it is not running, and prepares the administrator account.
@@ -234,17 +318,6 @@ public final class LocalMariaDb {
         ensureUp();
     }
 
-    /**
-     * Fetches and unpacks the installation without starting anything.
-     *
-     * <p>What a panel does at boot when the configuration asks for local mode: the download is the one
-     * part of this that takes minutes, and a first database creation that waited for it would be answered
-     * to a browser that had long since given up while the work finished anyway. The 87 MB daemon still
-     * waits for the first database that needs it, which is the part the operator did not choose.
-     */
-    public void warmUp() throws IOException {
-        engine.download();
-    }
 
     /**
      * The administrator connection the panel's database work runs on.
@@ -355,7 +428,7 @@ public final class LocalMariaDb {
                 return;
             }
         }
-        engine.download();
+        engine.download(bytes -> { });
         synchronized (lock) {
             bringUpLocked();
         }
@@ -583,7 +656,13 @@ public final class LocalMariaDb {
          * and unpack once. It never touches the data directory or the process.
          */
         @Override
-        public synchronized void download() throws IOException {
+        public boolean isInstalled() {
+            Path basedir = installationRoot();
+            return basedir != null && isInstallation(basedir);
+        }
+
+        @Override
+        public synchronized void download(java.util.function.LongConsumer progress) throws IOException {
             // Checked here rather than in LocalMariaDb's lifecycle, because this is the step that would
             // download and unpack half a gigabyte that cannot execute on this host.
             Optional<String> refusal = platformRefusal();
@@ -594,7 +673,7 @@ public final class LocalMariaDb {
             if (basedir != null && isInstallation(basedir)) {
                 return;
             }
-            extract();
+            extract(progress);
             if (installationRoot() == null) {
                 throw new IOException("the MariaDB archive contained no bin/mariadbd");
             }
@@ -686,7 +765,7 @@ public final class LocalMariaDb {
             deleteQuietly(pidFile);
         }
 
-        private void extract() throws IOException {
+        private void extract(java.util.function.LongConsumer progress) throws IOException {
             String checksum;
             try {
                 checksum = checksumIn(fetcher.get(checksumsUrl()), archiveFileName())

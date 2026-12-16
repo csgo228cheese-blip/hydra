@@ -165,20 +165,26 @@ class LocalMariaDbTest {
     }
 
     @Test
-    void warmingUpFetchesTheInstallationAndStillStartsNothing(@TempDir Path volume) throws Exception {
+    void preparingFetchesTheInstallationInTheBackgroundAndStartsNothing(@TempDir Path volume) throws Exception {
         writeLocalConfig(volume, 3307, null);
         FakeEngine engine = new FakeEngine();
         LocalMariaDb local = local(volume, engine);
 
-        local.warmUp();
+        LocalMariaDb.State started = local.prepareAsync();
+        assertEquals(LocalMariaDb.State.FETCHING, started, "the answer is immediate: the fetch goes on without it");
+        waitUntil(() -> local.state() == LocalMariaDb.State.READY, 5000);
 
-        assertEquals(1, engine.downloads, "the panel fetches it at boot so the first database does not wait");
+        assertEquals(1, engine.downloads);
         assertEquals(0, engine.initialises, "no data directory is made until a database is asked for");
-        assertEquals(0, engine.starts, "the daemon is what waits for a database, and the warm-up leaves it waiting");
+        assertEquals(0, engine.starts, "the daemon is what waits for a database, and preparing leaves it waiting");
+
+        // And the tenth database asks for the same preparation rather than starting another fetch.
+        assertEquals(LocalMariaDb.State.READY, local.prepareAsync());
+        assertEquals(1, engine.downloads, "an engine is fetched once, never once per database");
 
         local.bringUp();
 
-        assertEquals(1, engine.downloads, "and the work already done is not done twice");
+        assertEquals(1, engine.downloads, "nor is the work already done done again");
         assertEquals(1, engine.initialises);
         assertEquals(1, engine.starts);
     }
@@ -407,11 +413,17 @@ class LocalMariaDbTest {
         }
 
         @Override
-        public void download() {
+        public void download(java.util.function.LongConsumer progress) {
             if (!downloaded) {
                 downloaded = true;
                 downloads++;
+                progress.accept(1024);
             }
+        }
+
+        @Override
+        public boolean isInstalled() {
+            return downloaded;
         }
 
         @Override

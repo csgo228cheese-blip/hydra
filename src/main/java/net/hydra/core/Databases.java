@@ -54,17 +54,17 @@ public final class Databases {
      * accident: this type only ever carries the sealed value.
      */
     private record Stored(String id, String instanceId, String name, String username, String sealedPassword,
-                         String remote, String host, int port, long createdAtMillis) {
+                         String remote, String host, int port, long createdAtMillis, String engine) {
 
         static Stored of(Database database, SecretBox secrets) {
             return new Stored(database.id(), database.instanceId(), database.name(), database.username(),
                     secrets.seal(database.password()), database.remote(), database.host(), database.port(),
-                    database.createdAtMillis());
+                    database.createdAtMillis(), database.engineId());
         }
 
         Database toDatabase(SecretBox secrets) {
             return new Database(id, instanceId, name, username, secrets.open(sealedPassword), remote, host,
-                    port, createdAtMillis);
+                    port, createdAtMillis, engine);
         }
     }
 
@@ -170,6 +170,12 @@ public final class Databases {
      */
     public Database record(String instanceId, String name, String remote, String username,
                            String password, String host, int port) {
+        return record(instanceId, name, remote, username, password, host, port, DatabaseEngines.MYSQL);
+    }
+
+    /** The same, with the engine that handed it out written down. */
+    public Database record(String instanceId, String name, String remote, String username,
+                           String password, String host, int port, String engine) {
         String owner = instanceId == null ? "" : instanceId;
         String stored = name == null ? "" : name;
         lock.lock();
@@ -184,7 +190,7 @@ public final class Databases {
                 id = newId();
             }
             Database database = new Database(id, owner, stored, username, password, remote, host, port,
-                    System.currentTimeMillis());
+                    System.currentTimeMillis(), engine);
             byId.put(id, Stored.of(database, secrets));
             persistOrRollback(id, null);
             return database;
@@ -209,7 +215,7 @@ public final class Databases {
             }
             Stored updated = new Stored(existing.id(), existing.instanceId(), existing.name(), existing.username(),
                     secrets.seal(newPassword == null ? "" : newPassword), existing.remote(), existing.host(),
-                    existing.port(), existing.createdAtMillis());
+                    existing.port(), existing.createdAtMillis(), existing.engine());
             byId.put(id, updated);
             persistOrRollback(id, existing);
             return updated.toDatabase(secrets);

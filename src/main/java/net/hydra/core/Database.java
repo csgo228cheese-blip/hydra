@@ -20,7 +20,9 @@ package net.hydra.core;
  * advertised address, which need not be the private one this core uses to administer the server.
  */
 public record Database(String id, String instanceId, String name, String username, String password,
-                       String remote, String host, int port, long createdAtMillis) {
+                       String remote, String host, int port, long createdAtMillis,
+                       // Which engine hands this database out: MariaDB, MySQL, or SQLite's file.
+                       String engine) {
 
     public Database {
         id = id == null ? "" : id;
@@ -30,5 +32,14 @@ public record Database(String id, String instanceId, String name, String usernam
         password = password == null ? "" : password;
         remote = remote == null ? "" : remote;
         host = host == null ? "" : host;
+        engine = engine == null || engine.isBlank() ? DatabaseEngines.MYSQL : engine;
+    }
+
+    /**
+     * For an entry written before engines existed, and for GSON, which builds records without calling their
+     * constructor: a database with no engine recorded is a MySQL one, which is all there used to be.
+     */
+    public String engineId() {
+        return engine == null || engine.isBlank() ? DatabaseEngines.MYSQL : engine;
     }
 }

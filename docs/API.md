@@ -91,6 +91,7 @@ The shape is Laravel's, because the panel parses it:
 | DELETE | `/api/client/account/api-keys/{identifier}` | revoke (session only) |
 | GET | `/api/client/software` | the server cores this core can install |
 | GET | `/api/client/software/{provider}/versions` | pickable versions for one provider |
+| GET | `/api/client/databases/engines` | the database engines this panel can create, and how far a local one's fetch has got |
 | GET | `/api/client/system/updates` | the version this core runs, the newest release on GitHub, and whether an update exists |
 | POST | `/api/client/system/updates` | `{confirmed: true}` downloads that release, verifies it against GitHub's digest and hands the core over to it |
 | POST | `/api/client/system/update` | `{file, confirmed: true}` hands the core over to a jar already in the volume |
@@ -142,7 +143,7 @@ Download and upload URLs are signed and short-lived, exactly as Wings issues the
 | POST | `/api/client/servers/{id}/backups/{uuid}/restore` | restore |
 | DELETE | `/api/client/servers/{id}/backups/{uuid}` | delete |
 | DELETE | `/api/client/backups/orphans` | the backups of servers that no longer exist; answers how many went |
-| GET / POST | `/api/client/servers/{id}/databases` | list / `{database, remote}` - creates a MySQL database, a user and its grant on the host named in `hydra-config.json` |
+| GET / POST | `/api/client/servers/{id}/databases` | list / `{database, engine?, remote?}` - creates the database on the engine chosen (mariadb, mysql, or sqlite, whose file goes to `databases/<name>.db`); a local engine that is not fetched yet answers `202` with its `state`, `received_bytes` and `total_bytes`, and the same request sent again once it is ready creates it on the host named in `hydra-config.json` |
 | POST | `/api/client/servers/{id}/databases/{db}/rotate-password` | a new password for that database's user |
 | DELETE | `/api/client/servers/{id}/databases/{db}` | drop the database and its user |
 | DELETE | `/api/client/databases/orphans` | the databases of servers that no longer exist: each one could not be dropped when its server was deleted; answers `{dropped, failed, reason}` |

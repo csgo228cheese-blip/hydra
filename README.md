@@ -135,13 +135,29 @@ The host's environment supplies the port and the memory ceiling. Everything else
   because MariaDB publishes no aarch64 bintar; another architecture is refused with the reason. With no
   `database` section the feature is off and the panel hides its Databases screen.
 
-  It does not run idle. The server starts with the first database that needs it, and is stopped again when
-  the last database is dropped, or when no running server has databases and nothing has used it for five
-  minutes. Nothing is lost by that: its data stays on disk, whatever needs it next starts it again (under a
-  second on a host that has run it once, measured), and the only cost of a restart is one slow first query.
-  A server that has databases in the panel gets them started for it before it starts. The panel's own
-  database screens start it the same way, so an operator who comes back to a stopped one sees it come up
-  rather than an error.
+  It is never fetched until somebody asks for it: nothing is downloaded at boot, and the first database
+  created on a local engine starts the one fetch that every later database reuses - an engine is fetched
+  once, never once per database. The dialog shows how far that fetch has got, from the core's own byte
+  count, and the create completes by itself when it is ready.
+
+  It does not run idle either. The server starts with the first database that needs it, and is stopped again
+  when the last database is dropped, or when no running server has databases and nothing has used it for
+  five minutes. Nothing is lost by that: its data stays on disk, whatever needs it next starts it again
+  (under a second on a host that has run it once, measured), and the only cost of a restart is one slow
+  first query. A server that has databases in the panel gets them started for it before it starts, and the
+  panel's own database screens start it the same way.
+
+- an operator chooses the engine for each database, and the panel only offers the ones it can create:
+
+  | Engine | What it is | Cost |
+  |---|---|---|
+  | MariaDB | a server inside this core's volume, in local mode | one shared archive, fetched on first use |
+  | MySQL | the host configured above | nothing; it is already running somewhere |
+  | SQLite | a file in the server's own folder, databases/<name>.db | nothing: no server, no account, no download |
+
+  A database remembers which engine serves it, and the panel shows that next to its host, so a SQLite file
+  is never mistaken for a host one can reach. SQLite works even when no database host is configured at all,
+  which is what makes the Databases screen useful on a bare install.
 - `autoUpdate` decides whether the core updates itself at every start without being asked. It is off
   unless it is written down, and an operator can turn it on from the hosting panel's console instead of
   editing this file:

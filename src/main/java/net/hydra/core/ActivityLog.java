@@ -43,8 +43,8 @@ public final class ActivityLog {
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final int MEMORY_WINDOW = 2_000;
-    private static final int ROTATE_AT_LINES = 20_000;
-    private static final int KEEP_AFTER_ROTATION = 10_000;
+    private static final int ROTATE_AT_LINES = 50_000;
+    private static final int KEEP_AFTER_ROTATION = 50_000;
 
     private final Path file;
     private final ReentrantLock lock = new ReentrantLock();

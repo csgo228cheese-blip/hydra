@@ -879,7 +879,197 @@
         template.parentNode.insertBefore(card, template.nextSibling);
     }
 
-    // ------------------------------------------------------------------ wiring
+        // ------------------------------------------------------------------ databases
+
+    /**
+     * What the core can hand out as a database, each with the state of its own engine.
+     *
+     * <p>The list comes from the core, not from this file: it only offers engines that this configuration can
+     * actually create, and a local one arrives with how far its fetch has got, which is what the bar below draws.
+     */
+    function loadEngines() {
+        return fetch('/api/client/databases/engines', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+            .then(function (response) {
+                if (!response.ok) {
+                    throw new Error('the database engines could not be read: ' + response.status);
+                }
+                return response.json();
+            })
+            .then(function (payload) {
+                return payload.data || [];
+            });
+    }
+
+    /**
+     * Their "New Database" dialog, with the one field they have no room for: which engine serves it.
+     *
+     * <p>An engine that has to be fetched is fetched once, by the core, while this dialog shows how far it has got;
+     * the create is then sent again and the dialog closes. Nothing about the download is repeated per database, and
+     * the bar is the core's own progress rather than a guess made here.
+     */
+    function newDatabase(serverIdValue) {
+        loadEngines().then(function (engines) {
+            if (!engines.length) {
+                window.alert('This panel has no database engine it can create.');
+                return;
+            }
+            var view = dialog('Create Database');
+            var name = element('input', C.input);
+            name.placeholder = 'world';
+            var engine = element('select', C.select);
+            engines.forEach(function (candidate) {
+                var option = element('option', '', candidate.name + (candidate.ready ? '' : ' (fetched on demand)'));
+                option.value = candidate.id;
+                engine.appendChild(option);
+            });
+            var note = element('p', C.help, engines[0].note || '');
+            var bar = element('div', 'mt-6');
+            bar.style.display = 'none';
+            var track = element('div', 'w-full rounded overflow-hidden');
+            track.setAttribute('style', 'height:6px;background:#374151');
+            var fill = element('div', 'h-full');
+            fill.setAttribute('style', 'width:0%;height:100%;background:#22d3ee;transition:width 200ms linear');
+            track.appendChild(fill);
+            var progressText = element('p', C.help, '');
+            bar.appendChild(track);
+            bar.appendChild(progressText);
+
+            view.body.appendChild(element('label', C.label, 'Name'));
+            view.body.appendChild(name);
+            view.body.appendChild(element('label', C.label + ' mt-6', 'Engine'));
+            view.body.appendChild(engine);
+            view.body.appendChild(note);
+            view.body.appendChild(bar);
+
+            var chosen = function () {
+                return engines.filter(function (candidate) { return candidate.id === engine.value; })[0] || engines[0];
+            };
+            engine.addEventListener('change', function () {
+                note.textContent = chosen().note || '';
+                bar.style.display = 'none';
+            });
+
+            var polling = null;
+            var stopPolling = function () {
+                if (polling) {
+                    window.clearInterval(polling);
+                    polling = null;
+                }
+            };
+            var say = function (text, danger) {
+                note.textContent = text;
+                note.setAttribute('style', danger ? 'color:#f87171' : '');
+            };
+            var showProgress = function (state) {
+                var total = state.total_bytes || 0;
+                var received = state.received_bytes || 0;
+                var percent = total > 0 ? Math.min(99, Math.round(received * 100 / total)) : 0;
+                fill.style.width = percent + '%';
+                progressText.textContent = 'Fetching the engine once, for every database on it: '
+                    + Math.round(received / (1024 * 1024)) + ' MB of about ' + Math.round(total / (1024 * 1024)) + ' MB';
+            };
+
+            var send = function () {
+                if (!name.value.trim()) {
+                    say('A database needs a name.', true);
+                    return;
+                }
+                fetch(API + '/' + encodeURIComponent(serverIdValue) + '/databases', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': csrf() },
+                    body: JSON.stringify({ database: name.value.trim(), engine: engine.value })
+                }).then(function (response) {
+                    return response.text().then(function (body) {
+                        var payload = {};
+                        try { payload = body ? JSON.parse(body) : {}; } catch (ignored) { payload = {}; }
+                        if (response.status === 200) {
+                            stopPolling();
+                            view.close();
+                            window.location.reload();
+                            return;
+                        }
+                        if (response.status === 202 && payload.state === 'fetching') {
+                            bar.style.display = 'block';
+                            showProgress(payload);
+                            if (!polling) {
+                                polling = window.setInterval(check, 800);
+                            }
+                            return;
+                        }
+                        stopPolling();
+                        say(detailOf(payload, 'the database could not be created: ' + response.status), true);
+                    });
+                }).catch(function (error) {
+                    stopPolling();
+                    say(String(error), true);
+                });
+            };
+
+            var check = function () {
+                loadEngines().then(function (current) {
+                    var selected = current.filter(function (candidate) { return candidate.id === engine.value; })[0];
+                    if (!selected) {
+                        return;
+                    }
+                    if (selected.state === 'fetching') {
+                        showProgress(selected);
+                        return;
+                    }
+                    stopPolling();
+                    bar.style.display = 'none';
+                    if (selected.state === 'failed') {
+                        say('The engine could not be fetched: ' + (selected.error || 'see the console'), true);
+                        return;
+                    }
+                    send();
+                }).catch(function (error) {
+                    stopPolling();
+                    say(String(error), true);
+                });
+            };
+
+            view.addButton('Cancel', C.text, function () {
+                stopPolling();
+                view.close();
+            });
+            view.addButton('Create Database', '', function () {
+                send();
+            });
+            name.focus();
+        }).catch(function (error) {
+            window.alert(String(error));
+        });
+    }
+
+    /**
+     * Their "New Database" button, replaced by a clone that opens the dialog above.
+     *
+     * <p>The clone is theirs down to the classes and, having no React fiber, answers only to this handler. React
+     * re-renders the original back on some screens, and the observer below replaces it again.
+     */
+    function bindDatabaseButton() {
+        var id = serverIdInPath();
+        if (!id) {
+            return;
+        }
+        var buttons = document.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+            var source = buttons[i];
+            var label = (source.textContent || '').trim();
+            if ((label === 'New Database' || label === 'Create Database') && !source.dataset.hydraDatabase) {
+                var clone = source.cloneNode(true);
+                clone.dataset.hydraDatabase = '1';
+                clone.addEventListener('click', function (event) {
+                    event.preventDefault();
+                    newDatabase(id);
+                });
+                source.parentNode.replaceChild(clone, source);
+                return;
+            }
+        }
+    }
+// ------------------------------------------------------------------ wiring
 
     function bind() {
         var button = document.getElementById('hydra-new-server');
@@ -891,6 +1081,7 @@
             });
         }
         installDeleteCard();
+        bindDatabaseButton();
     }
 
     window.hydraNewServer = newServer;

@@ -211,7 +211,7 @@ class BackupsScreenTest {
 
         assertEquals(3, attributes.getAsJsonObject("feature_limits").get("backups").getAsInt(),
                 "the interface only shows the backup screen when this is above zero");
-        assertEquals(0, attributes.getAsJsonObject("feature_limits").get("databases").getAsInt(),
-                "and it hides the database screen exactly the same way");
+        assertEquals(3, attributes.getAsJsonObject("feature_limits").get("databases").getAsInt(),
+                "and the database screen is offered too: SQLite needs no database host at all");
     }
 }

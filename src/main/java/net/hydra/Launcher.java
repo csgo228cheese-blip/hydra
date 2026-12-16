@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.0.4";
+    public static final String VERSION = "1.0.5";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -648,10 +648,7 @@ public final class Launcher {
                 : new net.hydra.core.Updates(net.hydra.core.Updates.DEFAULT_REPOSITORY, VERSION, root);
         servlet.onUpdates(updates);
         PanelServer panel = new PanelServer(config.listenHost(), config.listenPort(), servlet, core, panelSecret);
-        // A core configured to run its own database server fetches it now, in the background, so the first
-        // database a server creates does not wait ten minutes on a request the browser has abandoned. The
-        // server itself is started only by the database that needs it.
-        servlet.prepareLocalDatabase();
+
         // A schedule is a promise that something happens at a time; nothing about it belongs in a request.
         Scheduler scheduler = new Scheduler(schedules, new ScheduleActions(core, backups),
                 (serverId, message) -> System.out.println("[hydra] schedule: " + message)).start();

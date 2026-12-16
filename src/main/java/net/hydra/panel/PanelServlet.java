@@ -39,6 +39,7 @@ import net.hydra.core.GrantStore;
 import net.hydra.core.InviteStore;
 import net.hydra.core.Instance;
 import net.hydra.core.InstanceFiles;
+import net.hydra.core.DatabaseEngines;
 import net.hydra.core.LocalMariaDb;
 import net.hydra.core.Marketplace;
 import net.hydra.core.Modpacks;
@@ -903,6 +904,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             case "/api/client/system/update" -> systemUpdate(request, response, who);
             case "/api/client/system/updates" -> systemUpdates(request, response, who);
             case "/api/client/backups/orphans" -> deleteOrphanBackups(response, who, request);
+            case "/api/client/databases/engines" -> databaseEngines(response, who);
             case "/api/client/databases/orphans" -> deleteOrphanDatabases(response, who, request);
             case "/api/client/invites" -> invitesApi(request, response, who);
             case "/api/client/account" -> json(response, 200, account(who));
@@ -4299,6 +4301,75 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         return object;
     }
 
+    /** The engines this configuration can create a database with right now. */
+    private List<DatabaseEngines.Engine> availableEngines() {
+        return DatabaseEngines.available(config.database());
+    }
+
+    /**
+     * `GET /api/client/databases/engines`: what can be created here, and how far the fetching of a local engine
+     * has got. The interface asks this to fill its engine picker and to draw the bar while one is fetched.
+     */
+    private void databaseEngines(HttpServletResponse response, PanelTokens.Session who) throws IOException {
+        JsonArray data = new JsonArray();
+        for (DatabaseEngines.Engine engine : availableEngines()) {
+            JsonObject object = new JsonObject();
+            object.addProperty("object", "database_engine");
+            object.addProperty("id", engine.id());
+            object.addProperty("name", engine.name());
+            object.addProperty("kind", engine.kind().name().toLowerCase(Locale.ROOT));
+            object.addProperty("local", engine.local());
+            object.addProperty("note", engine.note());
+            LocalMariaDb local = localDatabase;
+            if (local != null && DatabaseEngines.MARIADB.equals(engine.id())) {
+                object.addProperty("state", local.state().name().toLowerCase(Locale.ROOT));
+                object.addProperty("ready", local.isReady());
+                object.addProperty("received_bytes", local.receivedBytes());
+                object.addProperty("total_bytes", local.totalBytes());
+                if (!local.preparationError().isEmpty()) {
+                    object.addProperty("error", local.preparationError());
+                }
+            } else {
+                object.addProperty("state", "ready");
+                object.addProperty("ready", true);
+            }
+            data.add(object);
+        }
+        json(response, 200, list("list", data, data.size(), Math.max(1, data.size()), 1));
+    }
+
+    /**
+     * A database that is a file inside the server's own folder.
+     *
+     * <p>SQLite has no server to reach and no account to create: the plugin opens the file, so provisioning is the
+     * file itself and the path an operator is told. It lives with the server, which is also where a plugin on that
+     * server can see it.
+     */
+    private void createSqliteDatabase(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                      HttpServletRequest request, String requested) throws IOException {
+        java.nio.file.Path directory = core.instanceDirectory(instance).resolve("databases").normalize();
+        java.nio.file.Path file = directory.resolve(requested + ".db").normalize();
+        if (!file.startsWith(directory)) {
+            fail(response, 422, "ValidationException", "that name is not a file name");
+            return;
+        }
+        try {
+            java.nio.file.Files.createDirectories(directory);
+            if (!java.nio.file.Files.exists(file)) {
+                java.nio.file.Files.createFile(file);
+            }
+        } catch (IOException e) {
+            fail(response, 500, "ServerErrorException", "the SQLite file could not be created: " + e.getMessage());
+            return;
+        }
+        Database recorded = databases.record(instance.id(), "databases/" + requested + ".db", "", "", "",
+                "(file)", 0, DatabaseEngines.SQLITE);
+        activity.record("server:database.create", "Created the SQLite database " + recorded.name(),
+                actorOf(who, request), instance.id(), Map.of("database", recorded.name(),
+                        "engine", DatabaseEngines.SQLITE));
+        json(response, 200, databaseObject(recorded, true));
+    }
+
     /**
      * Databases, one per server, on the MySQL host this core is pointed at - or, in local mode, on the
      * MariaDB this core runs itself.
@@ -4396,6 +4467,33 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 return;
             }
         }
+        String engine = string(body, "engine", DatabaseEngines.defaultFor(config.database()));
+        if (availableEngines().stream().noneMatch(candidate -> candidate.id().equals(engine))) {
+            fail(response, 422, "ValidationException", "This core cannot create a " + engine + " database here."
+                    + " The engines it can are: " + availableEngines().stream()
+                            .map(DatabaseEngines.Engine::id).toList());
+            return;
+        }
+        if (DatabaseEngines.SQLITE.equals(engine)) {
+            createSqliteDatabase(response, instance, who, request, requested);
+            return;
+        }
+        if (DatabaseEngines.MARIADB.equals(engine) && localDatabase != null && !localDatabase.isReady()) {
+            // The engine is fetched the first time somebody asks for it, and the panel watches it happen: a
+            // request that waited minutes would be answered to a browser that had long since given up.
+            LocalMariaDb.State state = localDatabase.prepareAsync();
+            JsonObject answer = new JsonObject();
+            answer.addProperty("object", "database_engine_prepare");
+            answer.addProperty("engine", engine);
+            answer.addProperty("state", state.name().toLowerCase(Locale.ROOT));
+            answer.addProperty("received_bytes", localDatabase.receivedBytes());
+            answer.addProperty("total_bytes", localDatabase.totalBytes());
+            if (!localDatabase.preparationError().isEmpty()) {
+                answer.addProperty("error", localDatabase.preparationError());
+            }
+            json(response, 202, answer);
+            return;
+        }
         String username = mysql().usernameFor(instance.id());
         String password = mysql().newPassword();
         mysql().createDatabase(name);
@@ -4414,7 +4512,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             throw e;
         }
         Database recorded = databases.record(instance.id(), name, remote, username, password,
-                config.database().publicHostOr(config.publicAddress()), config.database().publicPort());
+                config.database().publicHostOr(config.publicAddress()), config.database().publicPort(), engine);
         activity.record("server:database.create", "Created the database " + recorded.name(),
                 actorOf(who, request), instance.id(), Map.of("database", recorded.name(),
                         "username", recorded.username()));
@@ -4458,6 +4556,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         attributes.addProperty("name", database.name());
         attributes.addProperty("username", database.username());
         attributes.addProperty("connections_from", database.remote());
+        // Which engine serves it: an operator has to know whether it is a host, a file, or this panel's own.
+        attributes.addProperty("engine", database.engineId());
         attributes.addProperty("max_connections", 0);
         JsonObject object = new JsonObject();
         object.addProperty("object", "server_database");
@@ -4479,33 +4579,6 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         return object;
     }
 
-    /**
-     * Starts getting the database server this core runs itself ready, in the background, without starting
-     * it. Called once by the launcher when the configuration asks for local mode.
-     *
-     * <p>The download is about 343 MB and the unpacking about 1.1 GB, which is longer than the panel's
-     * HTTP connection will wait; a first database creation that waited for it would be answered to a
-     * browser that had already given up, while the work finished anyway. Fetching it now leaves the first
-     * database a few seconds of work - creating the data directory, starting the server - and leaves the
-     * eighty-seven-megabyte daemon itself waiting for a database that needs it, which is the way round an
-     * operator asked for.
-     */
-    public void prepareLocalDatabase() {
-        LocalMariaDb local = localDatabase;
-        if (local == null) {
-            return;
-        }
-        Thread preparation = new Thread(() -> {
-            try {
-                local.warmUp();
-            } catch (IOException e) {
-                // Not fatal: the first database that needs it tries again and reports it to whoever asked.
-                System.out.println("[hydra] the local database server could not be fetched yet: " + e.getMessage());
-            }
-        }, "hydra-database-fetch");
-        preparation.setDaemon(true);
-        preparation.start();
-    }
 
     /**
      * The one MySQL connection this core keeps, built the first time it is needed.
@@ -4548,7 +4621,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
     }
 
     private boolean databasesConfigured() {
-        return config.database().isConfigured();
+        return !availableEngines().isEmpty();
     }
 
     /**

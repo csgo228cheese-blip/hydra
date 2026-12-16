@@ -134,18 +134,27 @@ class DatabasesPanelTest {
     }
 
     @Test
-    void withNoHostConfiguredTheScreenHidesItselfAndTheEndpointSaysWhy(@TempDir Path root) throws Exception {
+    void withNoHostConfiguredSqliteStillWorksAndAMySqlDatabaseIsRefused(@TempDir Path root) throws Exception {
         panel = start(root, CoreConfig.Database.DISABLED, null);
         panel.createServer("survival");
         panel.loginAsOwner();
 
         JsonObject server = panel.json(panel.get("/api/client/servers/survival"));
 
-        assertEquals(0, server.getAsJsonObject("attributes").getAsJsonObject("feature_limits")
-                .get("databases").getAsInt(), "no host, no screen: zero is Pterodactyl's 'not allowed'");
-        HttpResponse<String> answer = panel.get("/api/client/servers/survival/databases");
-        assertEquals(501, answer.statusCode(), answer.body());
-        assertTrue(answer.body().contains("no MySQL host is configured"), answer.body());
+        // SQLite needs no host at all, so the screen is worth showing on a bare install; what is missing is the
+        // MySQL engine, and asking for one says so instead of failing somewhere deeper.
+        assertEquals(3, server.getAsJsonObject("attributes").getAsJsonObject("feature_limits")
+                .get("databases").getAsInt(), "SQLite alone makes the database screen useful");
+
+        HttpResponse<String> engines = panel.get("/api/client/databases/engines");
+        assertEquals(200, engines.statusCode(), engines.body());
+        assertTrue(engines.body().contains("\"sqlite\""), engines.body());
+        assertTrue(!engines.body().contains("\"mysql\""), "no host, no MySQL engine: " + engines.body());
+
+        HttpResponse<String> answer = panel.post("/api/client/servers/survival/databases",
+                "{\"database\":\"123123\",\"engine\":\"mysql\"}");
+        assertEquals(422, answer.statusCode(), answer.body());
+        assertTrue(answer.body().contains("sqlite"), "the answer names what it can create: " + answer.body());
     }
 
     @Test
