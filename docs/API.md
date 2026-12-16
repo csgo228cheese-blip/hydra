@@ -93,8 +93,10 @@ The shape is Laravel's, because the panel parses it:
 | DELETE | `/api/client/account/api-keys/{identifier}` | revoke (session only) |
 | GET | `/api/client/software` | the server cores this core can install |
 | GET | `/api/client/software/{provider}/versions` | pickable versions for one provider |
+| GET | `/api/client/admin` | everything the administration section shows, for administrators: counters, every server with its state and limits and start-on-boot flag, databases with their engine and endpoint, accounts, invitations and recent activity |
 | GET | `/api/client/databases/engines` | the database engines this panel can create, and how far a local one's fetch has got |
 | GET | `/api/client/system/updates` | the version this core runs, the newest release on GitHub, and whether an update exists |
+| GET | `/api/client/software/{provider}/versions/{version}` | the build that would be installed for one version, and whether a stable one exists yet |
 | POST | `/api/client/system/updates` | `{confirmed: true}` downloads that release, verifies it against GitHub's digest and hands the core over to it |
 | POST | `/api/client/system/update` | `{file, confirmed: true}` hands the core over to a jar already in the volume |
 
