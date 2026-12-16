@@ -2052,7 +2052,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
 
     private static final java.util.List<String> VARIABLE_KEYS =
             java.util.List.of("SERVER_JARFILE", "SERVER_JAVA", "SERVER_JVM_ARGS", "SERVER_APP_ARGS",
-                    "SERVER_MEMORY", "SERVER_CPU_LIMIT", "SERVER_DISK_LIMIT");
+                    "SERVER_MEMORY", "SERVER_CPU_LIMIT", "SERVER_DISK_LIMIT", "AUTOSTART");
 
     private static String keyOf(Instance instance, String key) {
         return VARIABLE_KEYS.contains(key) ? key : VARIABLE_KEYS.get(0);
@@ -2076,6 +2076,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 case "SERVER_MEMORY" -> instance.withMemoryMb(number(key, value, 128, Integer.MAX_VALUE));
                 case "SERVER_CPU_LIMIT" -> instance.withCpus(number(key, value, 1, MAX_CPUS));
                 case "SERVER_DISK_LIMIT" -> instance.withDiskMb(number(key, value, 0, 2 * 1024 * 1024));
+                case "AUTOSTART" -> instance.withAutostart(yesOrNo(key, value));
                 default -> throw new IOException("there is no startup variable called <" + key + ">");
             };
         } catch (IllegalArgumentException e) {
@@ -2121,6 +2122,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         JsonObject attributes = new JsonObject();
         attributes.addProperty("name", switch (key) {
             case "SERVER_JARFILE" -> "Server Jar File";
+            case "AUTOSTART" -> "Start on boot";
             case "SERVER_JAVA" -> "Java Version";
             case "SERVER_JVM_ARGS" -> "JVM Arguments";
             case "SERVER_APP_ARGS" -> "Application Arguments";
@@ -2139,6 +2141,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             case "SERVER_MEMORY" -> "The heap this server may use, in megabytes. Starting it is refused when"
                     + " the running servers would not fit the container.";
             case "SERVER_CPU_LIMIT" -> "How many cores this server's JVM is told it has (-XX:ActiveProcessorCount).";
+            case "AUTOSTART" -> "Whether this server starts by itself when the core starts (true or false)."
+                    + " A server that was running while the core was updated or restarted comes back on its own.";
             case "SERVER_DISK_LIMIT" -> "How much this server's own folder may hold, in megabytes. 0 means no"
                     + " limit. Uploads, edits, archives and installs are refused when they would not fit.";
             default -> "";
@@ -2155,6 +2159,16 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         return object;
     }
 
+    /** A startup variable that is a yes or a no, refused clearly when it is neither. */
+    private static boolean yesOrNo(String key, String value) throws IOException {
+        String clean = value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (clean) {
+            case "true", "yes", "on", "1" -> true;
+            case "false", "no", "off", "0", "" -> false;
+            default -> throw new IOException("<" + value + "> is not a yes or a no for " + key);
+        };
+    }
+
     private static boolean isNumeric(String key) {
         return "SERVER_MEMORY".equals(key) || "SERVER_CPU_LIMIT".equals(key) || "SERVER_DISK_LIMIT".equals(key);
     }
@@ -2166,6 +2180,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             case "SERVER_MEMORY" -> "2048";
             case "SERVER_CPU_LIMIT" -> "2";
             case "SERVER_DISK_LIMIT" -> "0";
+            case "AUTOSTART" -> "false";
             default -> "";
         };
     }

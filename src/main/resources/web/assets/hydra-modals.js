@@ -929,6 +929,86 @@
         return null;
     }
 
+    /**
+     * The one setting Pterodactyl's own screens have no room for: whether this server comes back by itself when the
+     * core starts.
+     *
+     * <p>It is one of the core's startup variables (`AUTOSTART`), so it is written through the same endpoint the
+     * Startup screen uses and shows up there too; the switch itself lives here, on the server's settings screen,
+     * because that is where an operator looks for it. A server that is running when the core is updated or the
+     * container is restarted is exactly the server somebody wants back.
+     */
+    function installAutostartCard() {
+        var id = serverIdInPath();
+        if (!id || document.getElementById('hydra-autostart-card')) {
+            return;
+        }
+        var template = cardWithTitle('Reinstall Server') || cardWithTitle('Rename Server');
+        if (!template) {
+            return;
+        }
+        var card = template.cloneNode(true);
+        card.id = 'hydra-autostart-card';
+        var title = card.querySelector('[class*="TitledGreyBox"][class*="StyledP"]');
+        if (title) {
+            title.textContent = 'Start on boot';
+        }
+        var body = card.querySelector('[class*="TitledGreyBox"][class*="StyledDiv3"]') || card;
+        body.innerHTML = '';
+        var row = element('label', 'flex items-center cursor-pointer');
+        var box = element('input', C.checkbox + ' mr-3');
+        box.type = 'checkbox';
+        box.id = 'hydra-autostart';
+        row.appendChild(box);
+        row.appendChild(element('span', 'text-sm', 'Start this server when the core starts'));
+        body.appendChild(row);
+        var note = element('p', C.help, '');
+        body.appendChild(note);
+        var describe = function () {
+            return box.checked ? 'This server starts with the core.'
+                : 'This server stays off until somebody starts it.';
+        };
+        var write = function (value) {
+            note.textContent = 'Saving...';
+            fetch(API + '/' + encodeURIComponent(id) + '/startup/variable', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': csrf() },
+                body: JSON.stringify({ key: 'AUTOSTART', value: value ? 'true' : 'false' })
+            }).then(function (response) {
+                if (response.ok) {
+                    note.textContent = describe();
+                    return null;
+                }
+                return response.text().then(function (body) {
+                    var payload = {};
+                    try { payload = JSON.parse(body); } catch (ignored) { payload = {}; }
+                    throw new Error(detailOf(payload, 'the setting was refused: ' + response.status));
+                });
+            }).catch(function (error) {
+                box.checked = !value;
+                note.textContent = String(error);
+            });
+        };
+        box.addEventListener('change', function () {
+            write(box.checked);
+        });
+        fetch(API + '/' + encodeURIComponent(id) + '/startup', {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' }
+        }).then(function (response) {
+            return response.ok ? response.json() : { data: [] };
+        }).then(function (payload) {
+            var found = (payload.data || []).filter(function (item) {
+                return item.attributes && item.attributes.env_variable === 'AUTOSTART';
+            })[0];
+            box.checked = !!(found && String(found.attributes.server_value) === 'true');
+            note.textContent = describe();
+        }).catch(function () {
+            // A switch nobody could read is still a switch: the note stays empty until it is used.
+        });
+        template.parentNode.insertBefore(card, template.nextSibling);
+    }
     function installDeleteCard() {
         var id = serverIdInPath();
         if (!admin() || !id || document.getElementById('hydra-delete-card')) {
@@ -1189,6 +1269,7 @@
             });
         }
         installDeleteCard();
+        installAutostartCard();
         bindDatabaseButton();
     }
 

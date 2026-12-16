@@ -55,7 +55,7 @@ class StartupAndActivityTest {
 
         assertEquals(200, response.statusCode(), response.body());
         assertEquals(List.of("SERVER_JARFILE", "SERVER_JAVA", "SERVER_JVM_ARGS", "SERVER_APP_ARGS",
-                        "SERVER_MEMORY", "SERVER_CPU_LIMIT", "SERVER_DISK_LIMIT"),
+                        "SERVER_MEMORY", "SERVER_CPU_LIMIT", "SERVER_DISK_LIMIT", "AUTOSTART"),
                 variableKeys(response));
         String command = panel.json(response).getAsJsonObject("meta").get("startup_command").getAsString();
         assertTrue(command.contains("server.jar"), command);
@@ -73,7 +73,7 @@ class StartupAndActivityTest {
         JsonObject relationships = panel.json(panel.get("/api/client/servers/survival"))
                 .getAsJsonObject("attributes").getAsJsonObject("relationships");
 
-        assertEquals(7, relationships.getAsJsonObject("variables").getAsJsonArray("data").size());
+        assertEquals(8, relationships.getAsJsonObject("variables").getAsJsonArray("data").size());
     }
 
     @Test
@@ -295,4 +295,32 @@ class StartupAndActivityTest {
         }
         return console;
     }
+    /**
+     * Whether a server comes back by itself when the core starts is one of the startup variables, so it is set the
+     * way every other one is, shows up in the panel's own Startup screen, and refuses a value that is not a yes or
+     * a no instead of guessing at it.
+     */
+    @Test
+    void startOnBootIsAStartupVariableAndRefusesAnythingThatIsNotAYesOrANo(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+
+        HttpResponse<String> set = panel.post("/api/client/servers/survival/startup/variable",
+                "{\"key\":\"AUTOSTART\",\"value\":\"true\"}");
+
+        assertEquals(200, set.statusCode(), set.body());
+        assertTrue(panel.core().instances().stream().filter(server -> server.id().equals("survival"))
+                .findFirst().orElseThrow().autostart(), "the core starts it with itself from now on");
+
+        HttpResponse<String> listed = panel.get("/api/client/servers/survival/startup");
+        assertTrue(listed.statusCode() == 200 && listed.body().contains("AUTOSTART"), listed.body());
+
+        HttpResponse<String> refused = panel.post("/api/client/servers/survival/startup/variable",
+                "{\"key\":\"AUTOSTART\",\"value\":\"sometimes\"}");
+
+        assertEquals(422, refused.statusCode(), refused.body());
+        assertTrue(refused.body().contains("not a yes or a no"), refused.body());
+    }
+
 }
