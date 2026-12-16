@@ -96,6 +96,29 @@ class ConsoleCommandsTest {
         assertTrue(said.stream().anyMatch(line -> line.contains("could not be downloaded")), said.toString());
     }
 
+    /**
+     * A check that answered before the release existed does not get to answer `update`.
+     *
+     * <p>The first answer here is an older release, the way a core that started days ago holds the answer from its
+     * start; the second is what GitHub says now. A real deployment reported "nothing to update to" for a release
+     * that had been published since, because the answer from startup was used as it was.
+     */
+    @Test
+    void updatingAsksAgainEvenWhenAnEarlierAnswerWasFine(@TempDir Path dir) {
+        AtomicInteger fetches = new AtomicInteger();
+        net.hydra.core.Updates check = new net.hydra.core.Updates("someone/hydra", "1.0.0", dir, url -> {
+            return fetches.incrementAndGet() == 1 ? OLD_RELEASE : "{\"tag_name\":\"v1.0.9\",\"assets\":[{"
+                    + "\"name\":\"hydra-core-1.0.9.jar\",\"browser_download_url\":\"https://example.invalid/new.jar\","
+                    + "\"size\":10}]}";
+        });
+        check.checkNow();
+        assertTrue(check.latest().orElseThrow().version().startsWith("0"), "the first answer was the old release");
+
+        Launcher.updateNow(check, dir, new RecordingHandover(), said::add);
+
+        assertEquals(2, fetches.get(), "a second question is what makes `update` an update");
+        assertTrue(said.stream().anyMatch(line -> line.contains("v1.0.9 is published")), said.toString());
+    }
     @Test
     void theConsoleCommandUpdateIsWhatReachesTheUpdater(@TempDir Path dir) throws Exception {
         AtomicInteger consulted = new AtomicInteger();

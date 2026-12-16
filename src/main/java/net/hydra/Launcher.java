@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.0.7";
+    public static final String VERSION = "1.0.8";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -162,11 +162,11 @@ public final class Launcher {
      */
     static boolean updateNow(net.hydra.core.Updates check, Path root, PanelServlet.CoreUpdater handover,
                              java.util.function.Consumer<String> say) {
-        // A check that already knows the newest release is used as it is; one that failed is asked again, because
-        // an operator who typed `update` has just asked for exactly that.
-        if (check.latest().isEmpty()) {
-            check.checkNow();
-        }
+        // Always a live answer. An operator who typed `update` has just asked for exactly that, and a core started
+        // days ago holds the answer from its start: a release published since then was reported as "nothing to
+        // update to" for ever, which is what a real deployment hit. The panel's own endpoint keeps its ten-minute
+        // memory because a screen may be reloaded; this does not.
+        check.checkNow();
         net.hydra.core.Updates.Release release = check.available().orElse(null);
         if (release == null) {
             if (check.error() != null) {
