@@ -1067,7 +1067,120 @@
         template.parentNode.insertBefore(card, template.nextSibling);
     }
 
-        // ------------------------------------------------------------------ the administration section
+        // ------------------------------------------------------------------ registration and invitations
+
+    /**
+     * The way in that Pterodactyl's sign-in screen has no link for.
+     *
+     * <p>An account can be made here, but only with an invitation code from an administrator, and their sign-in
+     * screen knows nothing about it. A line under the form is all it takes, and it leads to the page that asks for
+     * the code.
+     */
+    function installRegisterLink() {
+        if (document.getElementById('hydra-register-link')) {
+            return;
+        }
+        var form = document.querySelector('form[action*="login"], form#login, form');
+        if (!form) {
+            return;
+        }
+        var line = element('p', 'text-sm text-neutral-400 mt-6 text-center');
+        line.id = 'hydra-register-link';
+        line.appendChild(document.createTextNode('Have an invitation? '));
+        var link = element('a', '', 'Create an account');
+        link.href = '/register';
+        link.setAttribute('style', 'color:#60a5fa');
+        line.appendChild(link);
+        form.parentNode.insertBefore(line, form.nextSibling);
+    }
+
+    /**
+     * The invitation codes, in the section an administrator looks for them in.
+     *
+     * <p>One code, one account, and it stops working after it is used or when it expires. The codes are this core's
+     * own; the account section is where somebody who may hand out access expects to find them.
+     */
+    function installInvitesCard() {
+        var id = 'hydra-invites-card';
+        if (!admin() || document.getElementById(id)) {
+            return;
+        }
+        var template = document.querySelector('[class*="TitledGreyBox"]');
+        if (!template) {
+            return;
+        }
+        var card = template.cloneNode(true);
+        card.id = id;
+        var title = card.querySelector('[class*="TitledGreyBox"][class*="StyledP"]');
+        if (title) {
+            title.textContent = 'Invitation codes';
+        }
+        var body = card.querySelector('[class*="TitledGreyBox"][class*="StyledDiv3"]') || card;
+        body.innerHTML = '';
+        var note = element('p', C.help, 'One code, one account: it stops working after it is used or when it expires.');
+        var row = element('div', 'mt-4 text-right');
+        var make = element('button', C.button + ' ' + C.small, 'Hand out an invitation');
+        make.type = 'button';
+        row.appendChild(make);
+        var list = element('div', 'mt-4');
+        body.appendChild(note);
+        body.appendChild(row);
+        body.appendChild(list);
+        var paint = function (codes) {
+            list.innerHTML = '';
+            if (!codes.length) {
+                list.appendChild(element('p', C.help, 'No codes are waiting.'));
+                return;
+            }
+            codes.forEach(function (invite) {
+                var line = element('div', 'flex items-center justify-between border-t border-neutral-700 py-2 text-sm');
+                var label = element('span', '', invite.code + '   ' + (invite.remaining_uses < 0 ? 'unlimited uses'
+                    : invite.remaining_uses + ' use(s)') + '   ' + (invite.expires_at
+                        ? 'expires ' + new Date(invite.expires_at).toLocaleDateString() : 'never expires')
+                    + (invite.usable ? '' : '   spent or withdrawn'));
+                var withdraw = element('button', C.button + ' ' + C.text + ' ' + C.small, 'Withdraw');
+                withdraw.type = 'button';
+                withdraw.addEventListener('click', function () {
+                    fetch('/api/client/invites?code=' + encodeURIComponent(invite.code),
+                        { method: 'DELETE', credentials: 'same-origin', headers: { 'X-XSRF-TOKEN': csrf() } })
+                        .then(function () { load(); });
+                });
+                line.appendChild(label);
+                line.appendChild(withdraw);
+                list.appendChild(line);
+            });
+        };
+        var load = function () {
+            fetch('/api/client/invites', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+                .then(function (response) { return response.json(); })
+                .then(function (payload) {
+                    paint((payload.data || []).map(function (item) {
+                        return Object.assign({ code: item.attributes.code }, item.attributes);
+                    }));
+                })
+                .catch(function () {
+                    list.innerHTML = '';
+                    list.appendChild(element('p', C.help, 'The codes could not be read.'));
+                });
+        };
+        make.addEventListener('click', function () {
+            make.disabled = true;
+            fetch('/api/client/invites', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
+                body: JSON.stringify({ max_uses: 1, expires_in_days: 7 })
+            }).then(function () {
+                make.disabled = false;
+                load();
+            }).catch(function () {
+                make.disabled = false;
+            });
+        });
+        load();
+        template.parentNode.insertBefore(card, template.nextSibling);
+    }
+    // ------------------------------------------------------------------ the administration section
 
     function statCard(title, big, small) {
         var card = element('div', 'rounded bg-neutral-800 border border-neutral-700 p-4');
@@ -1379,6 +1492,12 @@
         }
         installDeleteCard();
         installAutostartCard();
+        if (window.location.pathname.indexOf("/auth/login") === 0) {
+            installRegisterLink();
+        }
+        if (window.location.pathname.indexOf("/account") === 0) {
+            installInvitesCard();
+        }
         bindDatabaseButton();
         if (new URLSearchParams(window.location.search).has('hydra-admin')) {
             adminScreen();
