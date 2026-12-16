@@ -37,10 +37,7 @@ public final class Downloader {
 
     public Downloader(String userAgent) {
         this.userAgent = userAgent;
-        this.http = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        this.http = HttpClients.shared();
     }
 
     /** Raised when what arrived is not what was promised. */

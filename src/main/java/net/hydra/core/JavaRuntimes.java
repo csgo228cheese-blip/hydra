@@ -78,10 +78,7 @@ public final class JavaRuntimes {
 
     /** The live catalogue: Adoptium, which needs no key and publishes a checksum for every build. */
     public static JavaRuntimes overHttp(Path volumeRoot) {
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        HttpClient client = HttpClients.shared();
         return new JavaRuntimes(volumeRoot, url -> {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(30))

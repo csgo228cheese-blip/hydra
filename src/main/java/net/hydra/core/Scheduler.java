@@ -36,7 +36,7 @@ public final class Scheduler implements AutoCloseable {
     }
 
     /** How often the store is asked. Fine enough that a schedule runs within half a minute of its time. */
-    private static final Duration TICK = Duration.ofSeconds(20);
+    private static final Duration TICK = Duration.ofSeconds(60);
 
     private final Schedules schedules;
     private final Actions actions;

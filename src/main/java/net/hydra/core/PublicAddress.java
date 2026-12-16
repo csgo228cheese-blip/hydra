@@ -139,10 +139,7 @@ public final class PublicAddress {
 
     /** The same, over the network, with the timeouts this needs. */
     public static Optional<String> detect(Map<String, String> environment) {
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(PER_REQUEST)
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build();
+        HttpClient client = HttpClients.shared();
         return detect(url -> {
             try {
                 HttpRequest request = HttpRequest.newBuilder(URI.create(url))

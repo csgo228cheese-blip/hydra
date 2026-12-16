@@ -124,10 +124,7 @@ public final class Marketplace {
 
     /** The live catalogue. Modrinth asks for a user agent that identifies the client. */
     public static Marketplace overHttp() {
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        HttpClient client = HttpClients.shared();
         return new Marketplace(url -> {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(30))

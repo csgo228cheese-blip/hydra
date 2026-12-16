@@ -162,10 +162,7 @@ public final class LocalMariaDb {
 
     /** Production wiring: the real installation, downloaded from archive.mariadb.org. */
     public static LocalMariaDb overHttp(Path volumeRoot, CoreConfig.Database database, SecretBox secrets) {
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        HttpClient client = HttpClients.shared();
         Fetcher fetcher = url -> {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(30))

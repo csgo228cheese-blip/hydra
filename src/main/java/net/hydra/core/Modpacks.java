@@ -110,10 +110,7 @@ public final class Modpacks {
 
     /** The live catalogue. */
     public static Modpacks overHttp(Path volumeRoot, Marketplace modrinth, CurseForge curseForge) {
-        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                .connectTimeout(java.time.Duration.ofSeconds(20))
-                .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
-                .build();
+        java.net.http.HttpClient client = HttpClients.shared();
         return new Modpacks(url -> {
             java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
                     .timeout(java.time.Duration.ofSeconds(60))

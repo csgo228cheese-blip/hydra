@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 public final class AdoptedRuntime implements ServerRuntime {
 
     /** How often the log file is read for new lines. */
-    private static final long TAIL_INTERVAL_MILLIS = 500L;
+    private static final long TAIL_INTERVAL_MILLIS = 1000L;
 
     /** How an RCON connection is opened, which the core knows and this class does not. */
     public interface RconFactory {

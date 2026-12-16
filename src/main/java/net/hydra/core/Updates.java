@@ -296,7 +296,7 @@ public final class Updates {
 
     /** The real GitHub: HTTPS, a timeout, and a user agent because the API wants one. */
     public static Fetcher overHttp() {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        HttpClient client = HttpClients.shared();
         return url -> {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(20))

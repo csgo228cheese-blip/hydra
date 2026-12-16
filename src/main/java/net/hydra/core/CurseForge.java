@@ -76,9 +76,7 @@ public final class CurseForge {
 
     /** The live API. */
     public static CurseForge overHttp() {
-        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                .connectTimeout(java.time.Duration.ofSeconds(20))
-                .build();
+        java.net.http.HttpClient client = HttpClients.shared();
         return new CurseForge((url, apiKey) -> {
             java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
                     .timeout(java.time.Duration.ofSeconds(30))

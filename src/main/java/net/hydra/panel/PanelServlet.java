@@ -1113,6 +1113,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             json(response, 201, serverObject(core.instances().stream()
                     .filter(candidate -> candidate.id().equals(id)).findFirst().orElseThrow(), request));
             if (packPlan != null) {
+                prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
                 plannedPacks.put(cacheKey(id, packPlan.source(), packPlan.projectId(), packPlan.versionId()),
                         new Planned(packPlan, System.currentTimeMillis()));
                 installModpackInBackground(instance, packPlan, true, who, request);
@@ -1224,6 +1225,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         try {
             Modpacks.Plan plan = modpacks.plan(source.orElseThrow(), projectId,
                     string(body, "fileId", string(body, "file_id", "")));
+            prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
             plannedPacks.put(cacheKey("", plan.source(), plan.projectId(), plan.versionId()),
                     new Planned(plan, System.currentTimeMillis()));
             json(response, 200, modpackPlan(plan));
@@ -1237,6 +1239,34 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
 
     /** A plan that has been read, and when: a pack that has been re-released since is read again. */
     private record Planned(Modpacks.Plan plan, long atMillis) {
+    }
+
+    /** How long a modpack plan nobody installed is worth keeping. */
+    private static final java.time.Duration PLAN_LIFETIME = java.time.Duration.ofMinutes(30);
+
+    /** How many of them are kept even when they are all recent. */
+    private static final int PLAN_LIMIT = 64;
+
+    /**
+     * Forgets the modpack plans that were read and never installed.
+     *
+     * <p>A plan is kept only for the click between previewing a pack and installing it. A plan that was previewed
+     * and abandoned would otherwise stay in memory for the life of the process, and the map would grow with every
+     * preview an operator ever did.
+     */
+    static <T> void prunePlans(java.util.Map<String, T> plans, java.util.function.ToLongFunction<T> readAt,
+                                   long now) {
+        long oldest = now - PLAN_LIFETIME.toMillis();
+        plans.entrySet().removeIf(entry -> readAt.applyAsLong(entry.getValue()) < oldest);
+        if (plans.size() > PLAN_LIMIT) {
+            // Still too many: the ones read longest ago go first.
+            plans.entrySet().stream()
+                    .sorted(java.util.Comparator.comparingLong(entry -> readAt.applyAsLong(entry.getValue())))
+                    .limit(plans.size() - PLAN_LIMIT)
+                    .map(java.util.Map.Entry::getKey)
+                    .toList()
+                    .forEach(plans::remove);
+        }
     }
 
     private void modpackSearch(HttpServletRequest request, HttpServletResponse response, PanelTokens.Session who)
@@ -1567,6 +1597,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             Modpacks.Plan plan = reuse(plannedPacks.get(key));
             if (plan == null || !java.nio.file.Files.isRegularFile(plan.archive())) {
                 plan = modpacks.plan(source.orElseThrow(), projectId, fileId);
+                prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
                 plannedPacks.put(key, new Planned(plan, System.currentTimeMillis()));
             }
             if ("plan".equals(action)) {

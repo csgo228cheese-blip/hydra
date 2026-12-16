@@ -129,10 +129,7 @@ public final class SoftwareCatalog {
 
     /** The default catalogue: the network, with a browser-like user agent. */
     public static SoftwareCatalog overHttp() {
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        HttpClient client = HttpClients.shared();
         return new SoftwareCatalog(new Fetcher() {
             @Override
             public String get(String url) throws IOException, InterruptedException {
