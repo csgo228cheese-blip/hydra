@@ -40,6 +40,11 @@ class CreateServerTest {
 
     /** A catalogue whose "download" is a local file standing in for a Paper jar. */
     private SoftwareCatalog catalogue(Path root) throws Exception {
+        return catalogue(root, true);
+    }
+
+    /** The same, with Mojang reachable or not: the vanilla fetch is best effort and must never fail an install. */
+    private SoftwareCatalog catalogue(Path root, boolean mojangReachable) throws Exception {
         Path jar = root.resolve("fixture-paper.jar");
         Files.writeString(jar, "the paper bytes");
         String sha256 = net.hydra.core.Downloader.digest(jar, "SHA-256");
@@ -49,12 +54,31 @@ class CreateServerTest {
                    "builds":[232]}]}""";
         String builds = "[{\"id\":232,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper.jar\","
                 + "\"checksums\":{\"sha256\":\"" + sha256 + "\"},\"size\":15,\"url\":\"" + jar.toUri() + "\"}}}]";
+        // The vanilla jar the Paper launcher fetches for itself on the first start: the install fetches it now, so
+        // the fixture has to serve it the way Mojang would.
+        java.nio.file.Path vanillaJar = root.resolve("fixture-vanilla.jar");
+        java.nio.file.Files.writeString(vanillaJar, "the vanilla bytes");
+        String vanillaSha1 = net.hydra.core.Downloader.digest(vanillaJar, "SHA-1");
+        String vanillaManifest = """
+                {"latest":{"release":"1.21.4","snapshot":"25w03a"},"versions":[
+                  {"id":"1.21.4","type":"release","url":"https://piston-meta.mojang.com/v1/packages/abc/1.21.4.json"}]}""";
+        String vanillaVersion = "{\"downloads\":{\"server\":{\"sha1\":\"" + vanillaSha1 + "\",\"size\":18,"
+                + "\"url\":\"" + vanillaJar.toUri() + "\"}}}";
         return new SoftwareCatalog(url -> {
             if (url.endsWith("/projects/paper/versions")) {
                 return versions;
             }
             if (url.endsWith("/versions/1.21.4/builds")) {
                 return builds;
+            }
+            if (url.endsWith("version_manifest_v2.json")) {
+                if (!mojangReachable) {
+                    throw new java.io.IOException("HTTP connect timed out");
+                }
+                return vanillaManifest;
+            }
+            if (url.equals("https://piston-meta.mojang.com/v1/packages/abc/1.21.4.json")) {
+                return vanillaVersion;
             }
             throw new java.io.IOException("the test has no answer for " + url);
         });
@@ -65,6 +89,41 @@ class CreateServerTest {
                 directory, CreateServerTest::standInProcess, 500), catalogue(root));
     }
 
+    /**
+     * An install that cannot reach Mojang still installs.
+     *
+     * <p>The vanilla server jar is fetched during the install so that a Paper server's first start needs no network
+     * at all, but it is best effort: the launcher fetches it for itself too, and a version manifest that answered
+     * slowly must not turn a working install into a failed one. What the operator gets instead is the reason in the
+     * console, and the same warning again if they start the server with the jar still missing.
+     */
+    @Test
+    void anInstallThatCannotReachMojangStillInstalls(@TempDir Path root) throws Exception {
+        PanelTestKit panel = PanelTestKit.start(root, (instance, directory) -> new net.hydra.core.SubprocessRuntime(
+                instance, directory, CreateServerTest::standInProcess, 500), catalogue(root, false));
+        try {
+            panel.createServer("survival");
+            panel.loginAsOwner();
+
+            panel.post("/api/client/servers", "{\"id\":\"probe\",\"name\":\"Probe\",\"provider\":\"paper\","
+                    + "\"version\":\"1.21.4\",\"port\":25996,\"memory\":512,\"cpus\":1,\"disk\":0}");
+
+            long deadline = System.currentTimeMillis() + 30_000;
+            String activity = "";
+            while (System.currentTimeMillis() < deadline) {
+                activity = panel.get("/api/client/account/activity?page=1").body();
+                if (activity.contains("server:install")) {
+                    break;
+                }
+                Thread.sleep(200);
+            }
+            assertTrue(activity.contains("server:install"), activity);
+            assertTrue(!activity.contains("server:install.failed"),
+                    "the vanilla jar is best effort: " + activity);
+        } finally {
+            panel.close();
+        }
+    }
     /** A runtime that exists but is never started, the way a freshly created server looks. */
     @Test
     void closingThePanelStopsAnInstallThatIsStillRunning(@TempDir Path root) throws Exception {

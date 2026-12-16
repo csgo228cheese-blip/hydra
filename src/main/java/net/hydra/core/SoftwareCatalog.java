@@ -114,7 +114,10 @@ public final class SoftwareCatalog {
      */
     private static final Duration VERSIONS_TTL = Duration.ofMinutes(15);
 
-    /** How many "does this version have a stable build" questions are asked at the same time. */
+    /** Which versions have a stable build, remembered while the version list is fresh. */
+    private final Map<String, Boolean> stableBuilds = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** How many "what does this version have" questions are asked at the same time. */
     private static final int PROBES_AT_ONCE = 16;
 
     private record CachedVersions(List<String> versions, long expiresAtMillis) {
@@ -251,15 +254,31 @@ public final class SoftwareCatalog {
     }
 
     /**
+     * Whether this provider publishes a stable build for that Minecraft version yet.
+     *
+     * <p>Paper lists a version the day it is released and cuts a stable build days later; an operator can install
+     * the version either way, but they should be told which of the two they are getting.
+     */
+    public boolean stableBuild(String provider, String version) throws IOException, InterruptedException {
+        String clean = provider == null ? "" : provider.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!PAPER_PROJECTS.containsKey(clean) || version == null || version.isBlank()) {
+            return true;
+        }
+        Boolean remembered = stableBuilds.get(clean + ":" + version);
+        if (remembered != null) {
+            return remembered;
+        }
+        return fetcher.hasAny(PAPER_API + "/projects/" + clean + "/versions/" + version + "/builds?channel=STABLE");
+    }
+
+    /**
      * The versions of a Paper-family project that can actually be installed.
      *
-     * <p>Paper lists a Minecraft version the day it is released and publishes a *stable* build for it days
-     * later, so the newest entry in its list is regularly a version whose install refuses: the server is
-     * created, the install fails, and what is left is an instance with no core in it. Being the entry the
-     * interface selects by default made that the ordinary outcome of pressing "create".
-     *
-     * <p>So a version is offered when it has a stable build, which is one tiny question per version, asked
-     * in parallel and remembered for a few minutes - Paper does not publish a stable build twice.
+     * <p>A version is offered once it has a build at all. Paper lists a Minecraft version the day it is released
+     * and cuts a stable build days later, and refusing it for those days leaves an operator unable to install the
+     * version they just asked for. One request per version answers both questions that matter: whether there is
+     * anything to install, and whether what there is, is stable. The second is remembered, so the version this core
+     * offers by default is the newest one that has a stable build.
      */
     private List<String> installable(String project, List<String> candidates) throws IOException, InterruptedException {
         if (candidates.isEmpty()) {
@@ -270,23 +289,45 @@ public final class SoftwareCatalog {
         try {
             Map<String, Future<Boolean>> probes = new LinkedHashMap<>();
             for (String version : candidates) {
-                probes.put(version, pool.submit(() -> fetcher.hasAny(
-                        PAPER_API + "/projects/" + project + "/versions/" + version + "/builds?channel=STABLE")));
+                probes.put(version, pool.submit(() -> {
+                    JsonArray builds = json(PAPER_API + "/projects/" + project + "/versions/" + version + "/builds")
+                            .getAsJsonArray();
+                    boolean stable = false;
+                    for (JsonElement build : builds) {
+                        if (build.isJsonObject() && build.getAsJsonObject().has("channel")
+                                && "STABLE".equals(build.getAsJsonObject().get("channel").getAsString())) {
+                            stable = true;
+                            break;
+                        }
+                    }
+                    stableBuilds.put(project + ":" + version, stable);
+                    return !builds.isEmpty();
+                }));
             }
             for (Map.Entry<String, Future<Boolean>> probe : probes.entrySet()) {
-                if (stable(probe.getValue())) {
+                if (answered(probe.getValue())) {
                     usable.add(probe.getKey());
                 }
             }
         } finally {
             pool.shutdownNow();
         }
-        // Nothing usable at all means the question could not be answered, not that Paper has published
-        // nothing: an empty list would leave the operator with no core to choose, which is worse.
+        // Nothing usable at all means the questions could not be answered, not that Paper published nothing: an
+        // empty list would leave the operator with no core to choose, which is worse.
         return usable.isEmpty() ? candidates : usable;
     }
 
-    private static boolean stable(Future<Boolean> probe) {
+    /** The newest offered version that has a stable build, or the newest of them when none has one yet. */
+    private String defaultVersion(String project, List<String> offered) {
+        for (String candidate : offered) {
+            if (Boolean.TRUE.equals(stableBuilds.get(project + ":" + candidate))) {
+                return candidate;
+            }
+        }
+        return offered.get(0);
+    }
+
+    private static boolean answered(Future<Boolean> probe) {
         try {
             return probe.get();
         } catch (ExecutionException e) {
@@ -331,7 +372,7 @@ public final class SoftwareCatalog {
         if (offered.isEmpty()) {
             throw new IOException(project + " serves no Minecraft version at all");
         }
-        String cleanVersion = version == null || version.isBlank() ? offered.get(0) : version.trim();
+        String cleanVersion = version == null || version.isBlank() ? defaultVersion(project, offered) : version.trim();
         int minimumJava = 21;
         List<String> flags = List.of();
         boolean known = false;
@@ -359,8 +400,12 @@ public final class SoftwareCatalog {
         JsonArray builds = json(PAPER_API + "/projects/" + project + "/versions/" + cleanVersion + "/builds")
                 .getAsJsonArray();
         JsonObject chosen = null;
+        JsonObject newest = null;
         for (JsonElement element : builds) {
             JsonObject candidate = element.getAsJsonObject();
+            if (newest == null) {
+                newest = candidate;
+            }
             if (build != null && !build.isBlank()) {
                 if (String.valueOf(candidate.get("id").getAsInt()).equals(build.trim())) {
                     chosen = candidate;
@@ -373,9 +418,18 @@ public final class SoftwareCatalog {
                 break;
             }
         }
+        if (chosen == null && (build == null || build.isBlank()) && newest != null) {
+            // A version published but not yet cut into a stable build: its own site offers the newest build, and
+            // hiding the version until a stable one exists is what an operator cannot act on. The channel is
+            // named before anything is fetched, so an experimental build is never installed by accident.
+            chosen = newest;
+            System.out.println("[hydra] no stable build of " + PAPER_PROJECTS.getOrDefault(project, project)
+                + " " + cleanVersion + " is published yet; using build " + chosen.get("id").getAsInt()
+                + " (" + (chosen.has("channel") ? chosen.get("channel").getAsString() : "unknown") + ")");
+        }
         if (chosen == null) {
-            throw new IOException("no stable build of " + project + " " + cleanVersion
-                    + (build == null || build.isBlank() ? " is published yet" : " has number " + build));
+            throw new IOException("no build of " + project + " " + cleanVersion
+                + (build == null || build.isBlank() ? " is published yet" : " has number " + build));
         }
         JsonObject download = chosen.getAsJsonObject("downloads").getAsJsonObject("server:default");
         String checksum = download.has("checksums")

@@ -412,6 +412,91 @@
         return node;
     }
 
+    /**
+     * A version list that stays inside the window, and answers like a select.
+     *
+     * <p>A native select draws its own popup, so a hundred Minecraft versions become a popup taller than the screen
+     * whose last entries cannot be reached. This is the same list in a box of ours: a bounded height, its own
+     * scrollbar, and a filter, because the version somebody wants is rarely the first one. The element in `input`
+     * carries the choice, so a caller reads `input.value` exactly as it read a select's.
+     */
+    function boundedPicker(id) {
+        var input = element('input');
+        input.type = 'hidden';
+        input.id = id;
+        var wrapper = element('div', 'relative');
+        var button = element('button', C.select + ' text-left');
+        button.type = 'button';
+        button.setAttribute('style', SELECT_CARET + 'cursor:pointer');
+        var panel = element('div', 'absolute z-10 mt-1 w-full rounded shadow');
+        panel.setAttribute('style', 'max-height:15rem;overflow-y:auto;background:#374151;border:1px solid #4b5563');
+        panel.style.display = 'none';
+        var filter = element('input', C.input);
+        filter.placeholder = 'Type to filter';
+        filter.setAttribute('style', 'margin:6px;width:calc(100% - 12px)');
+        var list = element('div');
+        panel.appendChild(filter);
+        panel.appendChild(list);
+        wrapper.appendChild(button);
+        wrapper.appendChild(panel);
+        wrapper.appendChild(input);
+        var items = [];
+        var onChange = null;
+        var choose = function (value) {
+            input.value = value;
+            button.textContent = value;
+            panel.style.display = 'none';
+            if (onChange) {
+                onChange();
+            }
+        };
+        var paint = function () {
+            var needle = filter.value.trim().toLowerCase();
+            list.innerHTML = '';
+            items.filter(function (value) {
+                return !needle || value.toLowerCase().indexOf(needle) >= 0;
+            }).slice(0, 200).forEach(function (value) {
+                var row = element('button', 'block w-full text-left px-3 py-2 text-sm');
+                row.type = 'button';
+                row.textContent = value;
+                if (value === input.value) {
+                    row.setAttribute('style', 'background:#4b5563');
+                }
+                row.addEventListener('click', function () {
+                    choose(value);
+                });
+                list.appendChild(row);
+            });
+        };
+        button.addEventListener('click', function (event) {
+            event.preventDefault();
+            var open = panel.style.display !== 'none';
+            panel.style.display = open ? 'none' : 'block';
+            if (!open) {
+                filter.value = '';
+                paint();
+                filter.focus();
+            }
+        });
+        filter.addEventListener('input', paint);
+        return {
+            input: input,
+            element: wrapper,
+            render: function (values, changed) {
+                items = values.slice();
+                onChange = changed || null;
+                if (!input.value && items.length) {
+                    input.value = items[0];
+                    button.textContent = items[0];
+                }
+                paint();
+                if (onChange) {
+                    onChange();
+                }
+            }
+        };
+    }
+
     function newServer() {
         if (!admin()) {
             return;
@@ -457,9 +542,16 @@
         provider.id = 'hydra-provider';
         core.appendChild(provider);
         core.appendChild(element('div', C.label + ' mt-6', 'Minecraft version'));
-        var version = select();
-        version.id = 'hydra-version';
-        core.appendChild(version);
+        // A native select draws its own popup, and a Minecraft version list is a hundred entries long: on a short
+        // screen that popup runs off the bottom and its last entries cannot be reached. This is the same list in a
+        // box of ours: a bounded height, its own scrollbar, and a filter, because the version somebody wants is
+        // rarely the one that happens to be first. It answers exactly as the select did: version.value is the
+        // choice, so the rest of this dialog is unchanged.
+        var picker = boundedPicker('hydra-version');
+        var version = picker.input;
+        core.appendChild(picker.element);
+        var buildNote = element('p', C.help, '');
+        core.appendChild(buildNote);
         view.body.appendChild(core);
 
         var pack = element('div');
@@ -574,10 +666,26 @@
         };
 
         var fillVersions = function () {
-            version.innerHTML = '';
+            buildNote.textContent = '';
             return catalogue('/api/client/software/' + provider.value + '/versions').then(function (versions) {
-                versions.forEach(function (item) {
-                    version.appendChild(option(item, item));
+                picker.render(versions, function () {
+                    // Which build would be installed, and whether a stable one exists yet: a version Paper has
+                    // published but not yet cut a stable build of is worth offering, and worth saying out loud.
+                    buildNote.textContent = '';
+                    if (!version.value) {
+                        return;
+                    }
+                    fetch('/api/client/software/' + provider.value + '/versions/' + encodeURIComponent(version.value),
+                        { credentials: 'same-origin' }).then(function (response) {
+                        return response.json().catch(function () { return {}; });
+                    }).then(function (payload) {
+                        if (payload.stable_build === false) {
+                            buildNote.textContent = 'No stable build of ' + payload.version + ' is published yet;'
+                                + ' build ' + payload.build + ' is experimental and is what an install would use.';
+                        }
+                    }).catch(function () {
+                        // A note that cannot be read is not a reason to refuse an install.
+                    });
                 });
             });
         };

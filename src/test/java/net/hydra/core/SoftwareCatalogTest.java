@@ -47,6 +47,16 @@ class SoftwareCatalogTest {
                 "url":"https://fill-data.papermc.io/v1/objects/aaaaa5/paper-1.21.4-231.jar"}}},
              {"id":233,"time":"2025-06-10T10:18:55.778Z","channel":"BETA","commits":[],"downloads":{}}]""";
 
+    /**
+     * A version Paper has published but not yet cut a stable build of, which is what an operator meets on the day
+     * a Minecraft version comes out.
+     */
+    private static final String PAPER_EXPERIMENTAL_BUILDS = """
+            [{"id":271,"time":"2026-12-16T10:18:55.778Z","channel":"EXPERIMENTAL","commits":[],
+              "downloads":{"server:default":{"name":"paper-1.21.5-271.jar",
+                "checksums":{"sha256":"bbbbb542f628a14c644410b08c94ea42e772ef4d29fe92973636b6813d4eaffc"},
+                "size":52000000,
+                "url":"https://fill-data.papermc.io/v1/objects/bbbbb5/paper-1.21.5-271.jar"}}}]""";
     private static final String VANILLA_MANIFEST = """
             {"latest":{"release":"1.21.4","snapshot":"25w03a"},"versions":[
               {"id":"1.21.4","type":"release","url":"https://piston-meta.mojang.com/v1/packages/abc/1.21.4.json"},
@@ -88,7 +98,7 @@ class SoftwareCatalogTest {
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.4/builds?channel=STABLE",
                 PAPER_BUILDS);
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.3/builds?channel=STABLE", "[]");
-        answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.5/builds", "[]");
+        answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.5/builds", PAPER_EXPERIMENTAL_BUILDS);
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.4/builds", PAPER_BUILDS);
         answers.put("https://fill.papermc.io/v3/projects/folia/versions", PAPER_VERSIONS);
         answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.5/builds?channel=STABLE", "[]");
@@ -96,6 +106,7 @@ class SoftwareCatalogTest {
                 PAPER_BUILDS);
         answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.3/builds?channel=STABLE", "[]");
         answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.4/builds", PAPER_BUILDS);
+        answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.3/builds", "[]");
         answers.put("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json", VANILLA_MANIFEST);
         answers.put("https://piston-meta.mojang.com/v1/packages/abc/1.21.4.json", VANILLA_VERSION);
         answers.put("https://api.purpurmc.org/v2/purpur", PURPUR_VERSIONS);
@@ -158,10 +169,10 @@ class SoftwareCatalogTest {
     }
 
     @Test
-    void theVersionsListOffersOnlyVersionsThatCanBeInstalled() throws Exception {
-        assertEquals(List.of("1.21.4"), catalog().minecraftVersions("paper"),
-                "1.21.5 is listed by Paper but has no stable build yet, and neither has 1.21.3");
-        assertEquals(List.of("1.21.4"), catalog().minecraftVersions("folia"));
+    void theVersionsListOffersEveryVersionThatHasABuildAtAll() throws Exception {
+        assertEquals(List.of("1.21.5", "1.21.4", "1.21.3"), catalog().minecraftVersions("paper"),
+                "1.21.5 has only experimental builds so far: worth offering, and not the one chosen by default");
+        assertEquals(List.of("1.21.5", "1.21.4"), catalog().minecraftVersions("folia"));
         assertEquals(List.of("1.21.4", "1.21.3"), catalog().minecraftVersions("vanilla"),
                 "snapshots are not what an operator wants in the list");
         assertEquals(List.of("1.21.4", "1.21.3"), catalog().minecraftVersions("purpur"));
@@ -178,11 +189,13 @@ class SoftwareCatalogTest {
     }
 
     @Test
-    void aVersionWithNoStableBuildSaysSoInsteadOfFailingLater() {
-        IOException error = assertThrows(IOException.class, () -> catalog().resolve("paper", "1.21.5", null));
+    void aVersionWithNoStableBuildIsInstalledFromItsNewestBuild() throws Exception {
+        Software software = catalog().resolve("paper", "1.21.5", null);
 
-        assertTrue(error.getMessage().contains("stable"), error.getMessage());
-        assertTrue(error.getMessage().contains("1.21.5"), error.getMessage());
+        assertEquals("1.21.5", software.version());
+        assertEquals("271", software.buildId(), "the newest build there is, which is the experimental one");
+        assertTrue(!catalog().stableBuild("paper", "1.21.5"), "and the panel says it is not a stable build");
+        assertTrue(catalog().stableBuild("paper", "1.21.4"), "which is not the same as a version that has one");
     }
 
     @Test

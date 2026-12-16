@@ -71,6 +71,27 @@ result is remembered for fifteen minutes. A version that has no stable build is 
 one is asked for by hand, the refusal says *stable*: `no stable build of paper 26.4 is published
 yet`.
 
+### The vanilla jar a Paper install also fetches
+
+Paper's own launcher cannot run anything until it has the vanilla server jar, and it fetches that by itself on the
+first start, into `cache/mojang_<version>.jar`. A container that cannot reach Mojang's CDN hangs at that step with
+no traffic and no error: the console shows `Downloading mojang_<version>.jar` for ever and the server never starts
+(reported from a real deployment, and reproduced only by blocking that host - the same Paper build boots normally
+wherever Mojang answers).
+
+So the install fetches it too, from the version manifest Mojang publishes, verified by the SHA-1 in that document,
+and names it where the launcher looks for it. A first start then needs no network at all. That fetch is deliberately
+**best effort**: the launcher can still do it itself, so a version manifest that answered slowly does not turn a
+working install into a failed one. What an operator gets instead is the reason in the console, and the same warning
+again if they start a Paper server whose cache is still empty, naming the host this container has to reach.
+
+### Which Minecraft versions are offered
+
+A version appears once the provider has a build for it at all. Paper lists a Minecraft version the day it is
+released and cuts a stable build for it days later, and hiding the version for those days leaves an operator unable
+to install what they just asked for. A stable build is preferred where there is one: the version this core offers by
+default is the newest one that has one, and the create dialog says when the version an operator picked has only
+experimental builds, and which build an install would take.
 ## 3. Why "install" is more than a download
 
 For Paper-family, Vanilla, Purpur and Fabric, installing is: download, verify, place as the

@@ -40,6 +40,7 @@ import net.hydra.core.InviteStore;
 import net.hydra.core.Instance;
 import net.hydra.core.InstanceFiles;
 import net.hydra.core.DatabaseEngines;
+import net.hydra.core.Downloader;
 import net.hydra.core.LocalMariaDb;
 import net.hydra.core.Marketplace;
 import net.hydra.core.Modpacks;
@@ -753,6 +754,46 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
     }
 
     /**
+     * One version of one provider: the build that would be installed, and whether a stable one exists yet.
+     *
+     * <p>The picker asks this so it can say "no stable build of 26.4 is published yet; build 71 is what would be
+     * installed" before anything is fetched, rather than letting an experimental build arrive unannounced.
+     */
+    private void softwareVersionInfo(HttpServletResponse response, PanelTokens.Session who, String path)
+            throws IOException {
+        if (!who.isAdmin()) {
+            fail(response, 403, "AccessDeniedHttpException", "Only an administrator can install server software.");
+            return;
+        }
+        String rest = path.substring("/api/client/software/".length());
+        int marker = rest.indexOf("/versions/");
+        String provider = marker < 0 ? "" : rest.substring(0, marker);
+        String version = marker < 0 ? "" : rest.substring(marker + "/versions/".length());
+        if (provider.isBlank() || version.isBlank()) {
+            fail(response, 422, "InvalidRequestException", "name a provider and a version");
+            return;
+        }
+        JsonObject answer = new JsonObject();
+        answer.addProperty("object", "software_version");
+        answer.addProperty("provider", provider);
+        answer.addProperty("version", version);
+        try {
+            Software resolved = software.resolve(provider, version, "");
+            answer.addProperty("build", resolved.buildId());
+            answer.addProperty("minimum_java", resolved.minimumJava());
+            answer.addProperty("stable_build", software.stableBuild(provider, version));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail(response, 503, "ServiceUnavailableException", "the request was interrupted");
+            return;
+        } catch (IOException e) {
+            fail(response, 502, "BadGatewayHttpException", e.getMessage());
+            return;
+        }
+        json(response, 200, answer);
+    }
+
+    /**
      * The invitation page. The panel's own interface has no registration screen to reuse, so this one
      * is ours: the same dark palette, the same fonts, and one field the panel never needed - the code.
      */
@@ -969,6 +1010,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                     modpackReleases(request, response, who, path);
                 } else if (path.startsWith("/api/client/account/api-keys/") && "DELETE".equals(request.getMethod())) {
                     revokeApiKey(request, response, who, path.substring("/api/client/account/api-keys/".length()));
+                } else if (path.startsWith("/api/client/software/") && path.contains("/versions/")) {
+                    softwareVersionInfo(response, who, path);
                 } else if (path.startsWith("/api/client/software/") && path.endsWith("/versions")) {
                     softwareVersions(response, who, path);
                 } else if (path.equals("/api/client/servers") && !"GET".equals(request.getMethod())) {
@@ -1692,6 +1735,75 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         }
     }
 
+    /**
+     * Fetches the vanilla server jar that a Paper-family launcher downloads for itself on its first start.
+     *
+     * <p>That launcher cannot run anything until it has the vanilla server jar, and it fetches it by itself the
+     * first time a server starts - from Mojang's CDN, into {@code cache/mojang_<version>.jar}. A container that
+     * cannot reach that CDN hangs at that step with no traffic and no error: the console shows
+     * {@code Downloading mojang_<version>.jar} for ever and the server never starts.
+     *
+     * <p>Fetching it here, during the install, where a download and its failure are expected and reported, makes
+     * the first start local and turns an unreachable CDN into an install that says so.
+     *
+     * @return the file left in the launcher's own cache directory
+     */
+    private java.nio.file.Path fetchVanillaJarForPaper(String instanceId, String minecraftVersion,
+                                                       java.util.function.Consumer<String> progress) {
+        java.nio.file.Path cache = core.instanceDirectory(instanceId).resolve("cache");
+        try {
+            Software vanilla = software.resolve("vanilla", minecraftVersion, "");
+            java.nio.file.Files.createDirectories(cache);
+            String name = "mojang_" + minecraftVersion + ".jar";
+            java.nio.file.Path target = cache.resolve(name);
+            if (java.nio.file.Files.isRegularFile(target) && vanilla.checksum() != null
+                    && !vanilla.checksum().isBlank()
+                    && Downloader.digest(target, "SHA-1").equalsIgnoreCase(vanilla.checksum())) {
+                progress.accept("  " + name + " is already in place, so the first start needs nothing from Mojang");
+                return target;
+            }
+            long megabytes = vanilla.size() > 0 ? vanilla.size() / (1024 * 1024) : 0L;
+            progress.accept("Paper needs the vanilla server jar for its first start"
+                    + (megabytes > 0 ? " (" + megabytes + " MB)" : "") + "; fetching it now, so that the first start"
+                    + " does not have to reach Mojang");
+            Software named = new Software(vanilla.provider(), vanilla.providerName(), vanilla.version(),
+                    vanilla.buildId(), name, vanilla.url(), vanilla.checksum() == null ? "" : vanilla.checksum(),
+                    vanilla.checksumAlgorithm(), vanilla.size(), vanilla.minimumJava(), java.util.List.of(), false);
+            return new Downloader("hydra-core").download(named, cache);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (IOException | RuntimeException e) {
+            // Best effort on purpose: the launcher fetches this for itself, so a version manifest that answered
+            // slowly must not turn a working install into a failed one. What an operator has to know is said here,
+            // and said again when they start the server with the jar still missing.
+            progress.accept("  the vanilla server jar could not be fetched now: " + e.getMessage());
+            progress.accept("  the first start will fetch it itself, and will hang without an answer from Mojang;"
+                    + " this container has to be able to reach piston-data.mojang.com");
+            return null;
+        }
+    }
+
+    /**
+     * Says, before a Paper server starts, when the vanilla jar it fetches on its first start is not there.
+     *
+     * <p>That download is the one step of a first start that needs Mojang, and a container that cannot reach it
+     * shows no traffic and no error while the server never comes up. Saying it here is the difference between that
+     * and a line an operator can act on.
+     */
+    private void warnWhenPaperStillNeedsItsVanillaJar(Instance instance) {
+        if (!"paper".equals(instance.software())) {
+            return;
+        }
+        java.nio.file.Path cached = core.instanceDirectory(instance)
+                .resolve("cache").resolve("mojang_" + instance.softwareVersion() + ".jar");
+        if (!java.nio.file.Files.isRegularFile(cached)) {
+            appendToConsole(instance.id(), "[hydra] this Paper server has no vanilla server jar in cache/"
+                    + "mojang_" + instance.softwareVersion() + ".jar: the first start will fetch it from Mojang"
+                    + " (about 60 MB) and will hang if this container cannot reach it");
+        }
+    }
+
     private void installInBackground(String id, String provider, String version, String build,
                                      PanelTokens.Session who, HttpServletRequest request) {
         installing.put(id, "resolving " + provider);
@@ -1707,6 +1819,14 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                     installing.put(id, line);
                     appendToConsole(id, line);
                 });
+                if ("paper".equals(resolved.provider())) {
+                    // The Paper launcher fetches this for itself on the first start; doing it here is the
+                    // difference between a reported install failure and a server that hangs for ever.
+                    fetchVanillaJarForPaper(id, resolved.version(), line -> {
+                        installing.put(id, line);
+                        appendToConsole(id, line);
+                    });
+                }
                 activity.record("server:install", "Installed " + resolved.describe(), actor, id,
                         Map.of("provider", provider, "version", resolved.version(), "build", resolved.buildId()));
             } catch (Exception e) {
@@ -3988,6 +4108,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             switch (signal) {
                 case "start" -> {
                     ensureLocalDatabaseFor(instance);
+                    warnWhenPaperStillNeedsItsVanillaJar(instance);
                     core.start(instance.id());
                 }
                 case "stop" -> core.stop(instance.id(), Core.DEFAULT_STOP_GRACE);
