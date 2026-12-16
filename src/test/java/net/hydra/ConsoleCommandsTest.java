@@ -1,0 +1,159 @@
+package net.hydra;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.StringReader;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.hydra.panel.PanelServlet;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * What an operator can type on this core's own console, besides the words that stop it.
+ *
+ * <p>{@code update} asks the core to bring itself up to date and hand the panel over to the new one;
+ * {@code autoupdate on} and {@code autoupdate off} decide whether that happens at every start. Both are typed in
+ * the hosting panel's console, which is where an operator is when they need them, so both have to answer there
+ * rather than silently do nothing.
+ *
+ * <p>What is asserted here is the decision, not the handover: a handover starts a JVM, and the releases used in
+ * these tests are deliberately unavailable, so the core has to refuse to change anything.
+ */
+class ConsoleCommandsTest {
+
+    /** A release from the future that cannot be downloaded, so nothing in these tests ever replaces a core. */
+    private static final String UNREACHABLE_RELEASE = "{\"tag_name\":\"v9.9.9\",\"assets\":[{"
+            + "\"name\":\"hydra-core-9.9.9.jar\",\"browser_download_url\":\"https://example.invalid/hydra.jar\","
+            + "\"size\":10}]}";
+
+    /** An old release, so there is nothing to update to. */
+    private static final String OLD_RELEASE = "{\"tag_name\":\"v0.9.0\",\"assets\":[{"
+            + "\"name\":\"hydra-core-0.9.0.jar\",\"browser_download_url\":\"https://example.invalid/old.jar\","
+            + "\"size\":10}]}";
+
+    private net.hydra.core.Updates check(Path dir, String current, String answer) {
+        return new net.hydra.core.Updates("someone/hydra", current, dir, url -> answer);
+    }
+
+    /** A handover that records being asked and never replaces anything. */
+    private static final class RecordingHandover implements PanelServlet.CoreUpdater {
+        private final AtomicInteger asked = new AtomicInteger();
+
+        @Override
+        public PanelServlet.Refusal refuse(String file) {
+            asked.incrementAndGet();
+            return new PanelServlet.Refusal(409, "ConflictHttpException", "not in this test");
+        }
+
+        @Override
+        public net.hydra.core.HotUpdate.Outcome update(String file, java.util.function.Consumer<String> log) {
+            return new net.hydra.core.HotUpdate.Outcome(false, "not in this test", 0L);
+        }
+    }
+
+    private List<String> said = new ArrayList<>();
+
+    @Test
+    void updatingWhenThereIsNothingNewerChangesNothing(@TempDir Path dir) {
+        RecordingHandover handover = new RecordingHandover();
+
+        boolean updated = Launcher.updateNow(check(dir, "1.0.0", OLD_RELEASE), dir, handover, said::add);
+
+        assertFalse(updated);
+        assertEquals(0, handover.asked.get(), "nothing was handed over");
+        assertTrue(said.stream().anyMatch(line -> line.contains("the newest release")), said.toString());
+    }
+
+    @Test
+    void aCheckThatCannotAnswerChangesNothing(@TempDir Path dir) {
+        RecordingHandover handover = new RecordingHandover();
+        net.hydra.core.Updates failing = new net.hydra.core.Updates("someone/hydra", "1.0.0", dir, url -> {
+            throw new java.io.IOException("GitHub could not be reached");
+        });
+
+        boolean updated = Launcher.updateNow(failing, dir, handover, said::add);
+
+        assertFalse(updated);
+        assertEquals(0, handover.asked.get(), "nothing was handed over");
+        assertTrue(said.stream().anyMatch(line -> line.contains("did not answer")), said.toString());
+    }
+
+    @Test
+    void aReleaseThatCannotBeDownloadedChangesNothing(@TempDir Path dir) {
+        RecordingHandover handover = new RecordingHandover();
+
+        boolean updated = Launcher.updateNow(check(dir, "1.0.0", UNREACHABLE_RELEASE), dir, handover, said::add);
+
+        assertFalse(updated);
+        assertEquals(0, handover.asked.get(), "the core was never handed over to something undownloadable");
+        assertTrue(said.stream().anyMatch(line -> line.contains("could not be downloaded")), said.toString());
+    }
+
+    @Test
+    void theConsoleCommandUpdateIsWhatReachesTheUpdater(@TempDir Path dir) throws Exception {
+        AtomicInteger consulted = new AtomicInteger();
+        net.hydra.core.Updates nothingNewer = check(dir, "1.0.0", OLD_RELEASE);
+
+        Launcher.handleConsoleCommand("update", dir,
+                () -> {
+                    consulted.incrementAndGet();
+                    return nothingNewer;
+                },
+                RecordingHandover::new);
+
+        // The command runs on its own thread so that the console keeps answering while it works.
+        for (int i = 0; i < 50 && consulted.get() == 0; i++) {
+            Thread.sleep(100);
+        }
+        assertEquals(1, consulted.get(), "`update` asks the update check, in the hosting panel's console");
+    }
+
+    @Test
+    void aCommandThatIsNotUpdateAsksNothing(@TempDir Path dir) throws Exception {
+        AtomicInteger consulted = new AtomicInteger();
+
+        Launcher.handleConsoleCommand("wibble", dir, () -> {
+            consulted.incrementAndGet();
+            return check(dir, "1.0.0", OLD_RELEASE);
+        }, RecordingHandover::new);
+
+        Thread.sleep(300);
+        assertEquals(0, consulted.get());
+    }
+
+    @Test
+    void autoupdateIsWrittenDownAndReportedWhereItWasTyped(@TempDir Path dir) throws Exception {
+        new net.hydra.core.CoreConfig("0.0.0.0", 8080, 25565, 0, List.of(), "", "")
+                .save(dir.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME));
+        assertFalse(Launcher.autoUpdateEnabled(dir, Map.of()), "off until it is asked for");
+
+        Launcher.handleConsoleCommand("autoupdate on", dir, () -> null, RecordingHandover::new);
+
+        assertTrue(Launcher.autoUpdateEnabled(dir, Map.of()), "the next start updates itself");
+        assertTrue(net.hydra.core.CoreConfig
+                .load(dir.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), Map.of()).autoUpdate());
+
+        Launcher.handleConsoleCommand("autoupdate off", dir, () -> null, RecordingHandover::new);
+
+        assertFalse(Launcher.autoUpdateEnabled(dir, Map.of()));
+    }
+
+    @Test
+    void theConsoleStillEndsTheCoreOnAStopWord(@TempDir Path dir) throws Exception {
+        List<String> calls = new ArrayList<>();
+        List<String> commands = new ArrayList<>();
+        BufferedReader input = new BufferedReader(new StringReader("update\nstop\n"));
+
+        Launcher.watchForStopCommand(input, () -> calls.add("shutdown"), () -> calls.add("exit"), commands::add);
+
+        assertEquals(List.of("shutdown", "exit"), calls, "a stop word still ends the core");
+        assertEquals(List.of("update"), commands, "and everything else goes to the command handler");
+    }
+}

@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.0.1";
+    public static final String VERSION = "1.0.2";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -123,8 +123,153 @@ public final class Launcher {
         Thread updateCheck = new Thread(() -> reportUpdate(bootRef.get()), "hydra-update-check");
         updateCheck.setDaemon(true);
         updateCheck.start();
-        watchConsole(shutdown);
+        // Automatic updating, when the operator turned it on: after the panel is serving, so a check that cannot
+        // answer never delays a core that is ready.
+        if (autoUpdateEnabled(root, System.getenv())) {
+            Thread auto = new Thread(() -> {
+                Boot held = bootRef.get();
+                if (held == null) {
+                    return;
+                }
+                System.out.println("[hydra] automatic updating is on; checking for a newer release");
+                if (!updateNow(held.updates(), root, updaterFor(bootRef, root),
+                        line -> System.out.println("[hydra] " + line))) {
+                    System.out.println("[hydra] nothing was updated; this core keeps running as it is");
+                }
+            }, "hydra-auto-update");
+            auto.setDaemon(true);
+            auto.start();
+        }
+        watchConsole(shutdown, command -> handleConsoleCommand(command, root,
+                () -> bootRef.get() == null ? null : bootRef.get().updates(),
+                () -> updaterFor(bootRef, root)));
         bootRef.get().panel().join();
+    }
+
+    /**
+     * Checks the published releases and, when there is something newer, installs it and hands the core over.
+     *
+     * <p>The one piece of work behind the {@code update} console command, the panel's update endpoint and
+     * automatic updating, so all three do exactly the same thing: a newer release is downloaded, checked against
+     * the digest GitHub publishes, handed over to, and then left in place of the jar this container starts from,
+     * so that a restart of the container runs it too. Nothing changes when there is nothing newer, when the
+     * check cannot answer, or when the release cannot be installed.
+     */
+    static boolean updateNow(net.hydra.core.Updates check, Path root, PanelServlet.CoreUpdater handover,
+                             java.util.function.Consumer<String> say) {
+        // A check that already knows the newest release is used as it is; one that failed is asked again, because
+        // an operator who typed `update` has just asked for exactly that.
+        if (check.latest().isEmpty()) {
+            check.checkNow();
+        }
+        net.hydra.core.Updates.Release release = check.available().orElse(null);
+        if (release == null) {
+            if (check.error() != null) {
+                say.accept("the update check did not answer: " + check.error() + "; nothing was changed");
+            } else {
+                say.accept("version " + VERSION + " is the newest release; nothing to update to");
+            }
+            return false;
+        }
+        say.accept("version " + VERSION + " is running; " + release.tag() + " is published: installing it");
+        Path downloaded;
+        try {
+            downloaded = check.download(release);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            say.accept("the update was interrupted; nothing was changed");
+            return false;
+        } catch (IOException e) {
+            say.accept("the release could not be downloaded: " + e.getMessage() + "; nothing was changed");
+            return false;
+        }
+        String name = downloaded.getFileName().toString();
+        PanelServlet.Refusal refusal = handover.refuse(name);
+        if (refusal != null) {
+            say.accept("the downloaded core was refused: " + refusal.detail() + "; nothing was changed");
+            return false;
+        }
+        say.accept("downloaded and verified " + name + "; handing the panel over to it");
+        net.hydra.core.HotUpdate.Outcome outcome = handover.update(name, line -> say.accept(line));
+        if (!outcome.success()) {
+            say.accept("core update failed: " + outcome.message() + "; the core that is running was left alone");
+            return false;
+        }
+        // The container starts the same file name on every restart, so the file this process runs from is where
+        // the new core has to be left: an update that only lives until the next restart is not an update.
+        Path inPlace = net.hydra.core.HotUpdate.installAsLaunchableJar(downloaded, root);
+        say.accept(inPlace.getFileName().equals(downloaded.getFileName())
+                ? "the new core runs from " + inPlace.getFileName() + "; a restart of the container still starts"
+                        + " the old one"
+                : "the new core was put in place of " + inPlace.getFileName() + ", so a restart starts it too");
+        return true;
+    }
+
+    /**
+     * What an operator may type on this core's own console, besides the words that stop it.
+     *
+     * <p>{@code update} asks for an update now; {@code autoupdate on} and {@code autoupdate off} decide whether
+     * that happens by itself at every start. The choice is written into the configuration file, so it survives
+     * the update it just allowed - and so an operator who cannot reach the volume can still turn it on from the
+     * hosting panel's console, which is where they are when they need it.
+     */
+    static void handleConsoleCommand(String command, Path root,
+                                     java.util.function.Supplier<net.hydra.core.Updates> check,
+                                     java.util.function.Supplier<PanelServlet.CoreUpdater> handover) {
+        String trimmed = command.trim().toLowerCase(java.util.Locale.ROOT);
+        if (trimmed.equals("update")) {
+            Thread worker = new Thread(() -> {
+                net.hydra.core.Updates held = check.get();
+                if (held == null) {
+                    System.out.println("[hydra] this core handed its servers over; the commands go to the core"
+                            + " that runs them now");
+                    return;
+                }
+                System.out.println("[hydra] checking " + held.repository() + " for a newer release");
+                if (!updateNow(held, root, handover.get(), line -> System.out.println("[hydra] " + line))) {
+                    System.out.println("[hydra] the core keeps running as it is");
+                }
+            }, "hydra-console-update");
+            worker.setDaemon(true);
+            worker.start();
+            return;
+        }
+        if (trimmed.startsWith("autoupdate")) {
+            String argument = trimmed.substring("autoupdate".length()).trim();
+            if (!argument.equals("on") && !argument.equals("off")) {
+                System.out.println("[hydra] automatic updating is "
+                        + (autoUpdateEnabled(root, System.getenv()) ? "on" : "off")
+                        + "; type <autoupdate on> or <autoupdate off> to change it");
+                return;
+            }
+            boolean on = argument.equals("on");
+            Path file = root.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME);
+            try {
+                net.hydra.core.CoreConfig.load(file, java.util.Map.of()).withAutoUpdate(on).save(file);
+            } catch (IOException | RuntimeException e) {
+                System.out.println("[hydra] automatic updating could not be turned " + (on ? "on" : "off") + ": "
+                        + e.getMessage());
+                return;
+            }
+            boolean effective = autoUpdateEnabled(root, System.getenv());
+            System.out.println("[hydra] automatic updating is " + (on ? "on" : "off") + " from the next start; it"
+                    + " is written to " + file.getFileName()
+                    + (effective == on ? "" : " (the host's HYDRA_AUTO_UPDATE overrides the file)"));
+            return;
+        }
+        System.out.println("[hydra] ignored console input <" + command + ">; this core understands <stop>,"
+                + " <update> and <autoupdate on|off>");
+    }
+
+    /**
+     * Whether automatic updating is on, as the host's environment and the configuration file say right now.
+     *
+     * <p>Read rather than remembered: an operator can turn it on from the console of a running core, and the
+     * panel answers about the file that will be read at the next start.
+     */
+    static boolean autoUpdateEnabled(Path root, java.util.Map<String, String> environment) {
+        return net.hydra.core.CoreConfig.autoUpdateIn(
+                root.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), environment);
     }
 
     /**
@@ -163,11 +308,11 @@ public final class Launcher {
      * process that will never end, and refuses every further attempt with "another power action is currently
      * being processed" - the hosting panel's Stop then only appears to work after a kill.
      */
-    private static void watchConsole(Runnable shutdown) {
+    private static void watchConsole(Runnable shutdown, java.util.function.Consumer<String> commands) {
         Thread worker = new Thread(() -> {
             try (java.io.BufferedReader console = new java.io.BufferedReader(
                     new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))) {
-                watchForStopCommand(console, shutdown, () -> System.exit(0));
+                watchForStopCommand(console, shutdown, () -> System.exit(0), commands);
             } catch (IOException e) {
                 // Standard input ended with the container: there is nothing left to read and nothing to do.
             }
@@ -185,6 +330,18 @@ public final class Launcher {
      */
     static void watchForStopCommand(java.io.BufferedReader input, Runnable shutdown, Runnable exit)
             throws IOException {
+        watchForStopCommand(input, shutdown, exit, command ->
+                System.out.println("[hydra] ignored console input <" + command + ">; this core ends on <stop>"));
+    }
+
+    /**
+     * The same, with everything that is not a stop word handed to the caller.
+     *
+     * <p>A second signature on purpose: the loop that ends this core and the commands an operator may type are
+     * two different things, and what can be asked for should be able to grow without that loop changing.
+     */
+    static void watchForStopCommand(java.io.BufferedReader input, Runnable shutdown, Runnable exit,
+                                    java.util.function.Consumer<String> commands) throws IOException {
         String line;
         while ((line = input.readLine()) != null) {
             String command = line.trim();
@@ -200,7 +357,7 @@ public final class Launcher {
                 return;
             }
             if (!command.isEmpty()) {
-                System.out.println("[hydra] ignored console input <" + command + ">; this core ends on <stop>");
+                commands.accept(command);
             }
         }
     }
@@ -397,6 +554,17 @@ public final class Launcher {
     /** The same, with the address decided by the caller. */
     public static Boot boot(Map<String, String> environment, Path root, AddressResolver addresses)
             throws IOException, CoreException {
+        return boot(environment, root, addresses, null);
+    }
+
+    /**
+     * The same, with the update check supplied by the caller.
+     *
+     * <p>Null means the real one: this core's own published releases on GitHub. A test has no internet, so it
+     * says what the releases are and no request is made anywhere.
+     */
+    public static Boot boot(Map<String, String> environment, Path root, AddressResolver addresses,
+                            net.hydra.core.Updates check) throws IOException, CoreException {
         CoreConfig config = CoreConfig.load(root.resolve(CoreConfig.CONFIG_FILE_NAME), environment);
         // One host JVM, several Minecraft versions: any version the host does not have is fetched as a
         // portable JRE into the volume, per version, and verified on the way in.
@@ -441,8 +609,8 @@ public final class Launcher {
                 SESSION_LIFETIME, panelSecret, marketplace, schedules, apiKeys, modpacks);
         // Where newer versions of this core are published, so that the panel can answer "is there an update"
         // rather than leaving an operator to compare version numbers by hand.
-        net.hydra.core.Updates updates = new net.hydra.core.Updates(
-                net.hydra.core.Updates.DEFAULT_REPOSITORY, VERSION, root);
+        net.hydra.core.Updates updates = check != null ? check
+                : new net.hydra.core.Updates(net.hydra.core.Updates.DEFAULT_REPOSITORY, VERSION, root);
         servlet.onUpdates(updates);
         PanelServer panel = new PanelServer(config.listenHost(), config.listenPort(), servlet, core, panelSecret);
         // A core configured to run its own database server fetches it now, in the background, so the first

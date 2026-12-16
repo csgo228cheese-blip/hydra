@@ -1402,6 +1402,10 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             answer.add("latest", releaseObject(release));
             answer.addProperty("update_available", check.newer(release));
         });
+        // Read from the file rather than remembered: the console of a running core can turn it on, and the answer
+        // has to be about what the next start will read.
+        answer.addProperty("auto_update", net.hydra.core.CoreConfig.autoUpdateIn(
+                core.root().resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), System.getenv()));
         json(response, 200, answer);
     }
 
@@ -1476,6 +1480,16 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             System.out.println("[hydra] core update to " + release.tag() + " "
                     + (outcome != null && outcome.success() ? "succeeded: " : "failed: ")
                     + (outcome == null ? "see above" : outcome.message()));
+            if (outcome != null && outcome.success()) {
+                // The container starts the same file name on every restart, so the new core is left where this one
+                // was started from: an update that only lives until the next restart is not an update.
+                java.nio.file.Path inPlace = net.hydra.core.HotUpdate.installAsLaunchableJar(
+                        core.root().resolve(name), core.root());
+                System.out.println("[hydra] the new core is at " + inPlace.getFileName()
+                        + (inPlace.getFileName().toString().equals(name)
+                                ? " (a container restart still starts the old one)"
+                                : " and a restart of the container starts it too"));
+            }
         }, "hydra-core-update");
         worker.setDaemon(true);
         worker.start();

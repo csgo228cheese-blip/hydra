@@ -197,6 +197,60 @@ public final class HotUpdate {
         }).orElse("");
     }
 
+    /**
+     * The jar this container starts its core from, which is the file this process runs.
+     *
+     * <p>It is what an update has to replace to survive a restart of the container. Not to be confused with a
+     * Minecraft server's own jar, which lives inside that server's directory and is named by
+     * {@code SERVER_JARFILE}.
+     */
+    public static Optional<Path> launchableJar(Path root) {
+        return runningJar();
+    }
+
+    /**
+     * Puts a new core where the container starts it from, keeping the one that was there as
+     * {@code <name>.previous}.
+     *
+     * <p>Where the running jar is unknown (a core started from classes rather than a jar) the file is left
+     * alone and the new jar keeps its own name: there is nothing to replace. Where the file cannot be moved
+     * while this process runs - a JVM on Windows holds its own jar open - the old core is put back and the
+     * caller is told which file the new core actually runs from, so an update never leaves a container whose
+     * core cannot start.
+     */
+    public static Path installAsLaunchableJar(Path newJar, Path root) {
+        Path launchable = launchableJar(root).orElse(null);
+        return launchable == null ? newJar : replace(newJar, launchable);
+    }
+
+    /** The move itself, which is worth having apart from where the running jar is. */
+    static Path replace(Path newJar, Path launchable) {
+        Path previous = launchable.resolveSibling(launchable.getFileName() + ".previous");
+        try {
+            Files.deleteIfExists(previous);
+            Files.move(launchable, previous);
+        } catch (IOException e) {
+            System.out.println("[hydra] the jar this container starts from could not be moved aside ("
+                    + e.getMessage() + "); " + newJar.getFileName() + " is the new core, and a restart of the"
+                    + " container still starts the old one");
+            return newJar;
+        }
+        try {
+            Files.move(newJar, launchable);
+            return launchable;
+        } catch (IOException e) {
+            try {
+                Files.move(previous, launchable);
+            } catch (IOException restoreFailed) {
+                System.out.println("[hydra] the previous core could not be put back at " + launchable + ": "
+                        + restoreFailed.getMessage());
+            }
+            System.out.println("[hydra] the new core could not be put in place (" + e.getMessage() + "); it stays"
+                    + " at " + newJar.getFileName());
+            return newJar;
+        }
+    }
+
     static String sha256(Path file) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

@@ -38,7 +38,9 @@ public record CoreConfig(
         Owner owner,
         Email email,
         String publicAddress,
-        Database database) {
+        Database database,
+        // Whether this core updates itself from its published releases without being asked.
+        boolean autoUpdate) {
 
     /**
      * Whether accounts carry an email address at all, and how mail leaves this panel.
@@ -316,7 +318,7 @@ public record CoreConfig(
                       List<Integer> ownedPorts, String panelUrl, String nodeToken, Owner owner, Email email,
                       String publicAddress) {
         this(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, Database.DISABLED);
+                publicAddress, Database.DISABLED, false);
     }
 
     /** Wings' default daemon port; the panel's node configuration has to agree with it. */
@@ -407,6 +409,7 @@ public record CoreConfig(
         List<Integer> ownedPorts = environment.containsKey("HYDRA_OWNED_PORTS")
                 ? parsePortList(environment.get("HYDRA_OWNED_PORTS"))
                 : null;
+        Boolean autoUpdate = booleanFromEnvironment(environment, "HYDRA_AUTO_UPDATE");
 
         return new CoreConfig(
                 base.listenHost(),
@@ -419,7 +422,8 @@ public record CoreConfig(
                 base.owner(),
                 base.email(),
                 base.publicAddress(),
-                base.database());
+                base.database(),
+                autoUpdate != null ? autoUpdate : base.autoUpdate());
     }
 
     /**
@@ -531,6 +535,32 @@ public record CoreConfig(
         AtomicFile.write(file, GSON.toJson(this));
     }
 
+    /** The same configuration with automatic updating set the way an operator just asked for; the caller saves it. */
+    public CoreConfig withAutoUpdate(boolean on) {
+        return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
+                owner, email, publicAddress, database, on);
+    }
+
+    /**
+     * Whether automatic updating is on right now: the host's environment first, then the file, and off when there
+     * is nothing to read.
+     *
+     * <p>Read rather than remembered, because an operator can turn it on from the console of a running core and
+     * because the panel has to answer about what the next start will read.
+     */
+    public static boolean autoUpdateIn(Path file, Map<String, String> environment) {
+        Boolean fromEnvironment = booleanFromEnvironment(environment, "HYDRA_AUTO_UPDATE");
+        if (fromEnvironment != null) {
+            return fromEnvironment;
+        }
+        try {
+            CoreConfig persisted = readIfPresent(file);
+            return persisted != null && persisted.autoUpdate();
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /** True once the panel has told us where it is and what to authenticate with. */
     public boolean hasNodeCredentials() {
         return !panelUrl.isEmpty() && !nodeToken.isEmpty();
@@ -538,44 +568,44 @@ public record CoreConfig(
 
     public CoreConfig withNodeCredentials(String url, String token) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, url, token, owner, email,
-                publicAddress, database);
+                publicAddress, database, autoUpdate);
     }
 
     public CoreConfig withOwnedPorts(List<Integer> ports) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ports, panelUrl, nodeToken, owner, email,
-                publicAddress, database);
+                publicAddress, database, autoUpdate);
     }
 
     public CoreConfig withMemoryLimitMb(int memory) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memory, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, database);
+                publicAddress, database, autoUpdate);
     }
 
     public CoreConfig withListenPort(int port) {
         return new CoreConfig(listenHost, port, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, database);
+                publicAddress, database, autoUpdate);
     }
 
     public CoreConfig withOwner(Owner newOwner) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                newOwner, email, publicAddress, database);
+                newOwner, email, publicAddress, database, autoUpdate);
     }
 
     public CoreConfig withEmail(Email newEmail) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, newEmail, publicAddress, database);
+                owner, newEmail, publicAddress, database, autoUpdate);
     }
 
     /** Pins the address the panel is announced on, instead of having it detected at boot. */
     public CoreConfig withPublicAddress(String newPublicAddress) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, email, newPublicAddress, database);
+                owner, email, newPublicAddress, database, autoUpdate);
     }
 
     /** Points this core at a MySQL/MariaDB server, or turns database provisioning off with {@link Database#DISABLED}. */
     public CoreConfig withDatabase(Database newDatabase) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, email, publicAddress, newDatabase);
+                owner, email, publicAddress, newDatabase, autoUpdate);
     }
 
     private static Integer portFromEnvironment(Map<String, String> environment, String... keys) {
@@ -614,6 +644,26 @@ public record CoreConfig(
             throw new IllegalStateException(
                     "the host set SERVER_MEMORY=<" + raw + ">, which is not a memory limit", e);
         }
+    }
+
+    /**
+     * A yes or no the host can set, and nothing else: absent means the configuration file decides.
+     *
+     * <p>Written for the egg's own environment, where an operator turns automatic updating on in the hosting
+     * panel's startup variables rather than by editing a file inside the volume.
+     */
+    private static Boolean booleanFromEnvironment(Map<String, String> environment, String name) {
+        String raw = environment.get(name);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (value) {
+            case "1", "true", "yes", "on" -> Boolean.TRUE;
+            case "0", "false", "no", "off" -> Boolean.FALSE;
+            default -> throw new IllegalStateException("the host set " + name + "=<" + raw + ">, which is not a"
+                    + " yes or a no");
+        };
     }
 
     private static List<Integer> parsePortList(String raw) {

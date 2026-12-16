@@ -98,6 +98,16 @@ The host's environment supplies the port and the memory ceiling. Everything else
   when a server creates its first database, then stops it when the core exits. It is x86_64 only,
   because MariaDB publishes no aarch64 bintar; another architecture is refused with the reason. With no
   `database` section the feature is off and the panel hides its Databases screen.
+- `autoUpdate` decides whether the core updates itself at every start without being asked. It is off
+  unless it is written down, and an operator can turn it on from the hosting panel's console instead of
+  editing this file:
+
+  ```
+  autoupdate on
+  ```
+
+  `HYDRA_AUTO_UPDATE=true` in the host's environment does the same and wins over the file, so an egg can
+  decide it in its startup variables.
 
 ## The panel
 
@@ -167,6 +177,27 @@ says why and carries on serving.
 A release is published from this repository as a tag, a jar built from that tag, and a release whose asset
 is that jar. The version a core reports is `Launcher.VERSION`, and the repository it reads is
 `Updates.DEFAULT_REPOSITORY`.
+
+### From the hosting panel's console
+
+An operator who is already watching the container does not need a browser and an API key. The core reads
+its own standard input, which is the console the hosting panel shows, and understands three commands
+besides the words that stop it:
+
+```
+update            checks the published releases and, when one is newer, installs it and restarts the core
+autoupdate on     updates at every start without being asked, and remembers it in hydra-config.json
+autoupdate off    stops doing that
+```
+
+`update` answers in that same console: the version that is running, the release it found, the download and
+its digest check, then whether the handover succeeded. Nothing changes when there is nothing newer, when
+GitHub cannot be reached, or when the release cannot be installed, and it says which of those it was.
+
+After a successful update the new jar is left in place of the file the container starts the core from, with
+the old one beside it as `<name>.previous`, so a restart of the container starts the new version rather
+than going back to the old one. `autoupdate on` is the same check at every start, on its own thread, after
+the panel is already serving: a GitHub that is slow or blocked never delays a core that is ready.
 
 ## API
 

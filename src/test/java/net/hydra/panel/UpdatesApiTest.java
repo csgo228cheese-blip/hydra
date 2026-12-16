@@ -52,6 +52,7 @@ class UpdatesApiTest {
         assertEquals("1.0.0", answer.get("current").getAsString());
         assertTrue(answer.get("checked_at").getAsLong() > 0);
         assertTrue(answer.get("update_available").getAsBoolean());
+        assertFalse(answer.get("auto_update").getAsBoolean(), "automatic updating is off unless it was asked for");
         assertFalse(answer.has("error"), response.body());
         JsonObject latest = answer.getAsJsonObject("latest");
         assertEquals("v9.9.9", latest.get("tag").getAsString());
