@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.0.2";
+    public static final String VERSION = "1.0.3";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -123,6 +123,11 @@ public final class Launcher {
         Thread updateCheck = new Thread(() -> reportUpdate(bootRef.get()), "hydra-update-check");
         updateCheck.setDaemon(true);
         updateCheck.start();
+        // A quiet panel keeps every heap page it ever committed, because nothing allocates enough to make the
+        // collector look. This is what gives them back.
+        Thread memory = new Thread(() -> trimWhenQuiet(bootRef), "hydra-memory");
+        memory.setDaemon(true);
+        memory.start();
         // Automatic updating, when the operator turned it on: after the panel is serving, so a check that cannot
         // answer never delays a core that is ready.
         if (autoUpdateEnabled(root, System.getenv())) {
@@ -270,6 +275,36 @@ public final class Launcher {
     static boolean autoUpdateEnabled(Path root, java.util.Map<String, String> environment) {
         return net.hydra.core.CoreConfig.autoUpdateIn(
                 root.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), environment);
+    }
+
+    /**
+     * Gives back the heap of a panel nobody is using.
+     *
+     * <p>Once a minute, one decision and nothing else. A panel with a server running never reaches the decision, a
+     * panel somebody is clicking in does not either, and the collection itself happens at most every ten minutes.
+     * Without this a quiet panel holds every page it ever committed, which is exactly what a container counts.
+     */
+    private static void trimWhenQuiet(java.util.concurrent.atomic.AtomicReference<Boot> live) {
+        long lastTrim = 0;
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(java.time.Duration.ofMinutes(1).toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            Boot boot = live.get();
+            if (boot == null || System.currentTimeMillis() - lastTrim < java.time.Duration.ofMinutes(10).toMillis()) {
+                continue;
+            }
+            java.lang.management.MemoryUsage heap = net.hydra.core.MemoryTrim.heap();
+            long quiet = System.currentTimeMillis() - boot.panel().lastRequestAt();
+            if (net.hydra.core.MemoryTrim.shouldTrim(heap.getUsed(), heap.getCommitted(),
+                    boot.core().runningCount(), quiet)) {
+                net.hydra.core.MemoryTrim.trim();
+                lastTrim = System.currentTimeMillis();
+            }
+        }
     }
 
     /**
@@ -656,6 +691,17 @@ public final class Launcher {
             banner.add("  database       : " + config.database().host() + ":" + config.database().port());
         }
         banner.add("  servers        : " + core.instances().size());
+        // What the JVM was allowed to grow to, next to what it is actually using: the question "why does a panel
+        // with nothing running hold hundreds of megabytes" is answered by the second number, and the first one is
+        // where that allowance comes from.
+        java.lang.management.MemoryUsage heap = net.hydra.core.MemoryTrim.heap();
+        banner.add("  heap           : " + (heap.getUsed() / (1024 * 1024)) + " MB in use, "
+                + (heap.getCommitted() / (1024 * 1024)) + " MB committed"
+                + (heap.getMax() > 0 ? ", up to " + (heap.getMax() / (1024 * 1024)) + " MB allowed" : ""));
+        if (net.hydra.core.MemoryTrim.maxHeap() > 2L * 1024 * 1024 * 1024) {
+            banner.add("                   an idle panel needs a few tens of megabytes; -Xmx512M in the start"
+                    + " command makes that allowance honest");
+        }
         banner.add("  client api     : same port, Authorization: Bearer <key> from Account > API Credentials");
         banner.add("  api keys       : " + apiKeys.size());
         banner.addAll(adoption.stream().map(note -> "  adoption       : " + note).toList());

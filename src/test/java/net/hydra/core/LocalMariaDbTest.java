@@ -328,6 +328,64 @@ class LocalMariaDbTest {
     }
 
     /** An engine that counts what it was asked to do, so "once" and "again" are assertions. */
+    @Test
+    void aLocalDatabaseStopsItselfWhenNothingNeedsItAndStartsAgainOnTheNextRequest(@TempDir Path volume)
+            throws Exception {
+        writeLocalConfig(volume, 3307, null);
+        FakeEngine engine = new FakeEngine();
+        LocalMariaDb local = local(volume, engine);
+        local.bringUp();
+
+        local.watchIdle(java.time.Duration.ofMillis(300), () -> false);
+        waitUntil(() -> engine.stops > 0, 5000);
+
+        assertEquals(1, engine.stops, "an idle daemon is memory and a working set for nothing");
+        assertFalse(local.isRunning());
+
+        local.bringUp();
+
+        assertEquals(2, engine.starts, "the next database operation starts it again, and the data is still there");
+    }
+
+    @Test
+    void aRunningServerWithDatabasesKeepsItUp(@TempDir Path volume) throws Exception {
+        writeLocalConfig(volume, 3307, null);
+        FakeEngine engine = new FakeEngine();
+        LocalMariaDb local = local(volume, engine);
+        local.bringUp();
+
+        local.watchIdle(java.time.Duration.ofMillis(200), () -> true);
+        Thread.sleep(1000);
+
+        assertEquals(0, engine.stops, "a server that connects to it must not find it gone");
+        assertTrue(local.isRunning());
+    }
+
+    @Test
+    void aDatabaseOperationCountsAsUseToo(@TempDir Path volume) throws Exception {
+        writeLocalConfig(volume, 3307, null);
+        FakeEngine engine = new FakeEngine();
+        LocalMariaDb local = local(volume, engine);
+        local.bringUp();
+        local.watchIdle(java.time.Duration.ofSeconds(1), () -> false);
+
+        local.admin();
+        Thread.sleep(600);
+
+        assertEquals(0, engine.stops, "a panel working with databases keeps the database it is working with");
+
+        waitUntil(() -> engine.stops > 0, 5000);
+
+        assertEquals(1, engine.stops, "and it stops once the work has been over for longer than the grace");
+    }
+
+    private static void waitUntil(java.util.function.BooleanSupplier condition, long milliseconds) throws Exception {
+        long deadline = System.currentTimeMillis() + milliseconds;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25);
+        }
+    }
+
     private static final class FakeEngine implements LocalMariaDb.Engine {
 
         private int downloads;

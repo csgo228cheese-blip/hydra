@@ -68,6 +68,11 @@ public final class PanelServer implements AutoCloseable {
         server.start();
     }
 
+    /** When the panel last answered a request, which is what the memory trimmer waits on. */
+    public long lastRequestAt() {
+        return servlet.lastRequestAt();
+    }
+
     public int port() {
         return connector.getLocalPort();
     }

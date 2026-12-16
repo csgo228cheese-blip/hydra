@@ -128,6 +128,12 @@ public final class LocalMariaDb {
     /** The one connection the panel reuses, and null until it is asked for. */
     private MySqlAdmin connection;
 
+    /** When a database operation last needed this server, so that an idle one can be stopped. */
+    private volatile long lastUsedAt = System.currentTimeMillis();
+
+    /** The thread that stops it again when nothing needs it, or null when nobody asked for that. */
+    private volatile Thread idleWatcher;
+
     /** The unsealed administrator password, generated once and never written anywhere but the config. */
     private String administratorPassword;
 
@@ -270,6 +276,16 @@ public final class LocalMariaDb {
 
     /** Closes the connection and stops the server, if this core is the one that started it. */
     public void close() {
+        stop();
+    }
+
+    /**
+     * Stops the server now, keeping its data: whatever needs it next starts it again.
+     *
+     * <p>Only the connection this core owns is closed; the server's own shutdown is the engine's ({@code
+     * mysqladmin shutdown} on the local mode), which leaves every database intact on disk.
+     */
+    public void stop() {
         synchronized (lock) {
             MySqlAdmin held = connection;
             connection = null;
@@ -285,6 +301,50 @@ public final class LocalMariaDb {
     }
 
     /**
+     * Stops the server when nothing has needed it for a while, and lets whatever needs it next start it again.
+     *
+     * <p>A local database started once and left running is a daemon of its own: tens of megabytes and a resident
+     * working set, for a panel whose servers are all stopped. The caller says what "in use" means, because this
+     * class cannot know whether a running server has databases; the grace is the caller's too. Everything that
+     * talks to this server goes through {@link #admin()}, which starts it, so stopping it costs one slow first
+     * query rather than a broken panel.
+     */
+    public void watchIdle(Duration grace, java.util.function.BooleanSupplier inUse) {
+        Thread watchdog = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(Math.max(1000L, grace.toMillis() / 4));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (!isRunning()) {
+                    continue;
+                }
+                if (inUse.getAsBoolean()) {
+                    lastUsedAt = System.currentTimeMillis();
+                    continue;
+                }
+                if (System.currentTimeMillis() - lastUsedAt < grace.toMillis()) {
+                    continue;
+                }
+                stop();
+                System.out.println("[hydra] the local database was stopped: nothing has used it for "
+                        + grace.toMinutes() + " minutes and no running server has databases. It starts again as"
+                        + " soon as one needs it");
+            }
+        }, "hydra-database-idle");
+        watchdog.setDaemon(true);
+        idleWatcher = watchdog;
+        watchdog.start();
+    }
+
+    /** When a database operation last needed this server. */
+    public long lastUsedAt() {
+        return lastUsedAt;
+    }
+
+    /**
      * The whole preparation, with the download deliberately outside the lifecycle lock.
      *
      * <p>The lock is what makes "start once" true, and a download can hold a thread for minutes. Closing
@@ -292,6 +352,7 @@ public final class LocalMariaDb {
      * the lock is taken; the engine makes it single-flight, so two callers still download once.
      */
     private void ensureUp() throws IOException {
+        lastUsedAt = System.currentTimeMillis();
         synchronized (lock) {
             if (broughtUp && engine.isRunning()) {
                 return;

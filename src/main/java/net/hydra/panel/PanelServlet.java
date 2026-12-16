@@ -106,6 +106,19 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
      * the configuration, and idle until a database is actually asked for.
      */
     private final LocalMariaDb localDatabase;
+
+    /**
+     * When this panel last answered a request.
+     *
+     * <p>Read by the memory trimmer: a panel nobody has asked for anything in minutes can give back the heap it
+     * is holding without costing anybody a pause.
+     */
+    private volatile long lastRequestAt = System.currentTimeMillis();
+
+    /** When this panel last answered a request. */
+    public long lastRequestAt() {
+        return lastRequestAt;
+    }
     private static final long DISK_CACHE_MILLIS = 60_000L;
     private static final Duration WEBSOCKET_TOKEN_LIFETIME = Duration.ofMinutes(15);
 
@@ -242,6 +255,15 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         this.localDatabase = mySqlHost == null && config.database().isLocal()
                 ? LocalMariaDb.overHttp(core.root(), config.database(), this.secretBox)
                 : null;
+        if (this.localDatabase != null) {
+            // A local database is a daemon of its own, so it runs only while something needs it: a server that has
+            // databases and is running, or a database operation that happened recently. Stopping it costs one slow
+            // first query afterwards, because everything that talks to it goes through admin(), which starts it.
+            this.localDatabase.watchIdle(java.time.Duration.ofMinutes(5), () -> core.instances().stream().anyMatch(
+                    instance -> core.runtime(instance.id()).map(runtime -> runtime.state().isRunning()).orElse(false)
+                            && this.databases.all().stream()
+                                    .anyMatch(database -> instance.id().equals(database.instanceId()))));
+        }
         this.marketplace = marketplace;
         this.schedules = schedules == null ? new Schedules(java.nio.file.Path.of("runtime/schedules.json")) : schedules;
         this.apiKeys = apiKeys == null ? new ApiKeys(Path.of("runtime").resolve("api-keys.json")) : apiKeys;
@@ -294,6 +316,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
 
     @Override
     protected void service(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        lastRequestAt = System.currentTimeMillis();
         String path = Optional.ofNullable(request.getRequestURI()).orElse("/");
         try {
             if (path.startsWith("/assets/") || path.startsWith("/favicons/")) {
@@ -3706,7 +3729,39 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 reason = refusal;
             }
         }
+        LocalMariaDb local = localDatabase;
+        if (local != null && dropped > 0 && databases.all().isEmpty()) {
+            // Nothing is left that could connect: the daemon that served those databases has nothing to serve.
+            local.stop();
+            System.out.println("[hydra] the last database was dropped; the local database server was stopped and"
+                    + " starts again when a database is created");
+        }
         return new DatabasesDeletion(dropped, 0, failed, reason);
+    }
+
+    /**
+     * Starts the panel's own database server when this server has databases in it.
+     *
+     * <p>A server whose plugin connects to a database the moment it starts has to find that database running, and
+     * a local one is stopped when nothing uses it. A failure is said and the server still starts: a database that
+     * will not come up is not a reason to keep the game down, and the operator has the line to act on.
+     */
+    private void ensureLocalDatabaseFor(Instance instance) {
+        LocalMariaDb local = localDatabase;
+        if (local == null) {
+            return;
+        }
+        boolean hasDatabases = databases.all().stream()
+                .anyMatch(database -> instance.id().equals(database.instanceId()));
+        if (!hasDatabases) {
+            return;
+        }
+        try {
+            local.bringUp();
+        } catch (IOException | RuntimeException e) {
+            System.out.println("[hydra] the local database this server needs did not start: " + e.getMessage()
+                    + "; the server starts anyway");
+        }
     }
 
     /**
@@ -3898,9 +3953,13 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         String signal = string(body, "signal", "");
         try {
             switch (signal) {
-                case "start" -> core.start(instance.id());
+                case "start" -> {
+                    ensureLocalDatabaseFor(instance);
+                    core.start(instance.id());
+                }
                 case "stop" -> core.stop(instance.id(), Core.DEFAULT_STOP_GRACE);
                 case "restart" -> {
+                    ensureLocalDatabaseFor(instance);
                     core.stop(instance.id(), Core.DEFAULT_STOP_GRACE);
                     core.start(instance.id());
                 }

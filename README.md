@@ -26,6 +26,42 @@ ceiling from the environment the host sets (`SERVER_PORT`, `SERVER_MEMORY`), run
 processes inside the same container, and shares the container's memory, CPU and disk between them.
 Only the ports the host allocated are reachable from outside.
 
+## What it costs when it is doing nothing
+
+A panel should be free when nobody is using it, so this is measured rather than assumed.
+
+- **Processor.** In one 60-second recording of an idle panel the JVM produced a few dozen execution samples,
+  and almost all of them were its own instrumentation: the core's code appeared in none. The remaining
+  timers are the runtime's, not the core's. One 20-second scheduler tick and one update check at startup are
+  the only periodic work there is, and neither is visible in a profile.
+
+  ```
+  jcmd <pid> JFR.start settings=profile duration=60s filename=idle.jfr
+  jfr summary idle.jfr
+  ```
+
+- **Memory.** A JVM keeps the heap it has committed until a collection uncommits it, and an idle panel
+  allocates too little to make one happen: six megabytes of live objects were measured sitting in 254 MB of
+  committed heap. The core now notices that itself. When no server is running and nothing has asked the panel
+  for anything for five minutes, it runs the collection deliberately and says what it gave back:
+
+  ```
+  [hydra] the panel is idle; 199 MB of heap was given back (55 MB committed, 15 MB in use)
+  ```
+
+  Trimming never happens while a server is running, and at most every ten minutes, so the pause is only ever
+  paid when nobody is there. The startup banner prints the limit the start command gave the JVM, because that
+  is where the number comes from:
+
+  ```
+  heap           : 6 MB in use, 254 MB committed, up to 4028 MB allowed
+                   an idle panel needs a few tens of megabytes; -Xmx512M in the start command makes that allowance honest
+  ```
+
+  `-Xmx512M` (or `-XX:MaxRAMPercentage=25` on a small container) in the egg's start command is the honest
+  setting for a panel; the allowance only bounds how far the heap may grow, and it is what an operator sees
+  as "the panel uses hundreds of megabytes".
+
 ## Requirements
 
 - To run: any Java 17 or newer that the hosting egg provides.
@@ -98,6 +134,14 @@ The host's environment supplies the port and the memory ceiling. Everything else
   when a server creates its first database, then stops it when the core exits. It is x86_64 only,
   because MariaDB publishes no aarch64 bintar; another architecture is refused with the reason. With no
   `database` section the feature is off and the panel hides its Databases screen.
+
+  It does not run idle. The server starts with the first database that needs it, and is stopped again when
+  the last database is dropped, or when no running server has databases and nothing has used it for five
+  minutes. Nothing is lost by that: its data stays on disk, whatever needs it next starts it again (under a
+  second on a host that has run it once, measured), and the only cost of a restart is one slow first query.
+  A server that has databases in the panel gets them started for it before it starts. The panel's own
+  database screens start it the same way, so an operator who comes back to a stopped one sees it come up
+  rather than an error.
 - `autoUpdate` decides whether the core updates itself at every start without being asked. It is off
   unless it is written down, and an operator can turn it on from the hosting panel's console instead of
   editing this file:

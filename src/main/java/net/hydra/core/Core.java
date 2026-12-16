@@ -255,6 +255,22 @@ public final class Core implements AutoCloseable {
     }
 
     /**
+     * How many servers are running right now.
+     *
+     * <p>Counted over the runtimes that already exist rather than by asking for one per instance: a server that
+     * never started has no runtime yet, and asking for one would create it.
+     */
+    public int runningCount() {
+        int running = 0;
+        for (ServerRuntime runtime : runtimes.values()) {
+            if (runtime.state().isRunning()) {
+                running++;
+            }
+        }
+        return running;
+    }
+
+    /**
      * Registers a server and prepares its directory.
      *
      * @throws CoreException {@code INVALID} for an unsafe id or bad configuration,
