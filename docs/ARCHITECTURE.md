@@ -115,6 +115,11 @@ Path safety rules (every one of them is enforced by a test):
   world cut mid-save is damaged (a save of a just-generated tiny world was measured at fifteen seconds).
   Impatience is answered by `kill`, not by a short window, and the servers are stopped *together* rather than
   in turn so that the host's own window covers all of them at once.
+- An adopted server's console is the log file it writes, and that file carries no colour: a server's own colour goes
+  to the terminal a child of this core is given, never to its log. So the core colours what it reads back - red for
+  an error, yellow for a warning, green for something finished, grey for its own lines - and leaves a line that
+  already arrives coloured exactly as it was. Starting that server from the panel hands it back to the ordinary
+  engine, with its console on a pipe and its commands on RCON.
 - The same is true one level up. The core itself is asked to stop the way the host asks any server - a
   `stop` line on *its own* stdin (the egg's `process_configuration.stop`), or a signal - and it then asks
   every server it started to stop before it ends. Nothing it started is SIGKILLed on a normal stop, and a

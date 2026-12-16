@@ -1203,7 +1203,9 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
      */
     private void appendToConsole(String id, String line) {
         try {
-            core.runtimeFor(id).console().append(line);
+            // Coloured by what it is, the same way the core's own console is: a notice of ours is grey, a failure
+            // red, something finished green. A line that arrives with colour of its own keeps it.
+            core.runtimeFor(id).console().append(net.hydra.core.Ansi.coloured(line));
         } catch (net.hydra.core.CoreException e) {
             // The server is gone; there is no console to write to and nothing to report it in.
         }
@@ -4951,6 +4953,21 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 String code = Optional.ofNullable(request.getParameter("code")).orElse("");
                 if (code.isBlank()) {
                     fail(response, 422, "ValidationException", "which invitation should be withdrawn?");
+                    return;
+                }
+                // A code that was never handed out, and one that was already withdrawn, are not a successful
+                // withdrawal: answering 204 to both tells an operator their click did something it did not.
+                InviteStore.Invite existing = invites.all().stream()
+                        .filter(candidate -> candidate.code().equals(code))
+                        .findFirst().orElse(null);
+                if (existing == null) {
+                    fail(response, 404, "NotFoundHttpException", "no invitation with the code <" + code
+                            + "> was handed out by this core");
+                    return;
+                }
+                if (existing.revoked()) {
+                    fail(response, 409, "ConflictHttpException", "the invitation <" + code
+                            + "> was already withdrawn");
                     return;
                 }
                 invites.revoke(code);

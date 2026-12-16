@@ -1,0 +1,62 @@
+package net.hydra.core;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * This core's console, coloured on its way out: red for what went wrong, yellow for what is not as it should be,
+ * green for what finished, grey for this core's own lines among a server's.
+ *
+ * <p>Only whole lines are coloured, and only on their way to the console the host shows. A line a server wrote for
+ * itself already carries its own colour and is left exactly as it arrived; a line that arrived plain is coloured by
+ * what it says (see {@link Ansi#coloured}).
+ *
+ * <p>Lines are collected as bytes rather than as characters, because a player's name or a chat message can be any
+ * unicode and a write boundary can fall in the middle of one: decoding only complete lines is what keeps a name
+ * spelled the way its owner spelled it.
+ */
+public final class ColouredConsole extends OutputStream {
+
+    private final OutputStream out;
+    private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
+
+    public ColouredConsole(OutputStream out) {
+        this.out = out;
+    }
+
+    @Override
+    public synchronized void write(int oneByte) throws IOException {
+        write(new byte[] {(byte) oneByte}, 0, 1);
+    }
+
+    @Override
+    public synchronized void write(byte[] bytes, int offset, int length) throws IOException {
+        for (int i = 0; i < length; i++) {
+            byte value = bytes[offset + i];
+            if (value == '\n') {
+                String line = pending.toString(StandardCharsets.UTF_8);
+                pending.reset();
+                out.write((Ansi.coloured(line) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+            } else {
+                pending.write(value);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void flush() throws IOException {
+        if (pending.size() > 0) {
+            // A line the writer never ended: printed as it is, coloured like any other, so nothing is ever withheld.
+            out.write((Ansi.coloured(pending.toString(StandardCharsets.UTF_8))).getBytes(StandardCharsets.UTF_8));
+            pending.reset();
+        }
+        out.flush();
+    }
+
+    /** Wraps a stream with this colouring, for a launcher that wants the whole console to look like it. */
+    public static java.io.PrintStream over(OutputStream out) {
+        return new java.io.PrintStream(new ColouredConsole(out), true, StandardCharsets.UTF_8);
+    }
+}

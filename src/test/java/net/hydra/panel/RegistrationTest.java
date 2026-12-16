@@ -178,4 +178,27 @@ class RegistrationTest {
         assertEquals(419, response.statusCode(), response.body());
         assertFalse(panel.users().byUsername("carol").isPresent());
     }
+
+    /**
+     * Withdrawing an invitation says what actually happened.
+     *
+     * <p>A code that was never handed out, and one that was already withdrawn, are not a successful withdrawal:
+     * the interface used to report a click as done when nothing had changed.
+     */
+    @Test
+    void withdrawingAnInvitationSaysWhatActuallyHappened(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+
+        HttpResponse<String> unknown = panel.delete("/api/client/invites?code=NOSUCHCODE");
+        assertEquals(404, unknown.statusCode(), unknown.body());
+
+        HttpResponse<String> created = panel.post("/api/client/invites", "{\"max_uses\": 1, \"expires_in_days\": 1}");
+        assertEquals(201, created.statusCode(), created.body());
+        String code = panel.json(created).getAsJsonObject("attributes").get("code").getAsString();
+
+        assertEquals(204, panel.delete("/api/client/invites?code=" + code).statusCode());
+        HttpResponse<String> again = panel.delete("/api/client/invites?code=" + code);
+        assertEquals(409, again.statusCode(), again.body());
+    }
 }

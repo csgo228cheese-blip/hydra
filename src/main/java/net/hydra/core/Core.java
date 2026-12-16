@@ -615,10 +615,12 @@ public final class Core implements AutoCloseable {
     public synchronized ServerRuntime start(String id) throws CoreException {
         Instance instance = requireInstance(id);
         ServerRuntime existing = runtimes.get(id);
-        if (existing != null && existing.state().isRunning()
-                && (existing instanceof AdoptedRuntime) && !existing.isAlive()) {
-            // A server that was taken over and has since died: the process is gone, so this runtime is a
-            // leftover, not a reason to refuse a start. Without this the server could never be started again.
+        if (existing instanceof AdoptedRuntime && !existing.isAlive()) {
+            // A server that was taken over and is not running any more, whether it died or was stopped: an adopted
+            // runtime can only signal a process it once found, it cannot start one, so the leftover is let go of and
+            // the server starts the ordinary way - as a child of this core, with its console on a pipe and its
+            // commands on its own standard input. Waiting for the state to still say "running" was why a server
+            // stopped after an update could not be started again.
             runtimes.remove(id, existing);
             existing.close();
             existing = null;
@@ -924,6 +926,10 @@ public final class Core implements AutoCloseable {
             if (attached.isPresent()) {
                 AdoptedRuntime runtime = attached.orElseThrow();
                 runtimes.put(instance.id(), runtime);
+                // The pid file is the only thing two cores share, and it has to say what this one knows: a stop that
+                // goes wrong leaves that file as the last record of a running server, and a core that adopted the
+                // server without renewing the record would be the last to know it is there.
+                PidFile.write(instanceDirectory(instance), runtime.pid());
                 adopted.add(instance.id() + " (pid " + runtime.pid() + ")");
             }
         }

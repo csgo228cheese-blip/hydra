@@ -138,7 +138,7 @@ public final class AdoptedRuntime implements ServerRuntime {
             String text = StandardCharsets.UTF_8.decode(buffer).toString();
             for (String line : text.split("\\R")) {
                 if (!line.isBlank()) {
-                    console.append(Ansi.strip(line));
+                    console.append(Ansi.coloured(line));
                 }
             }
         } catch (IOException ignored) {
@@ -215,9 +215,15 @@ public final class AdoptedRuntime implements ServerRuntime {
             }
         }
         if (isAlive()) {
-            ProcessHandle.of(pid).ifPresent(ProcessHandle::destroy);
+            // The whole tree, captured before anything is signalled: what a container records is often a launcher -
+            // a shell, or a shim that starts the real JVM as its child - and a signal to that one process leaves the
+            // server running under a parent that is gone. That is how a stop ended with the panel believing a server
+            // was offline while it was still playing, and why only `kill` worked.
+            java.util.List<ProcessHandle> tree = treeOf(pid);
+            tree.forEach(ProcessHandle::destroy);
+            console.append("[hydra] asked " + tree.size() + " process(es) to stop");
             long hardDeadline = System.currentTimeMillis() + 10_000L;
-            while (isAlive() && System.currentTimeMillis() < hardDeadline) {
+            while (System.currentTimeMillis() < hardDeadline && anyAlive(tree)) {
                 try {
                     Thread.sleep(200L);
                 } catch (InterruptedException e) {
@@ -225,10 +231,10 @@ public final class AdoptedRuntime implements ServerRuntime {
                     break;
                 }
             }
-        }
-        if (isAlive()) {
-            kill();
-            return;
+            if (anyAlive(tree)) {
+                killTree(tree);
+                return;
+            }
         }
         console.append(asked ? "[hydra] server stopped" : "[hydra] server stopped by signal");
         changeState(ServerState.OFFLINE);
@@ -237,10 +243,31 @@ public final class AdoptedRuntime implements ServerRuntime {
 
     @Override
     public void kill() {
-        ProcessHandle.of(pid).ifPresent(handle -> {
-            handle.descendants().forEach(ProcessHandle::destroyForcibly);
-            handle.destroyForcibly();
-        });
+        killTree(treeOf(pid));
+    }
+
+    /**
+     * Every process this server owns, the recorded one included, captured while it can still be walked.
+     *
+     * <p>The tree has to be taken before anything is signalled: once a launcher dies its children can no longer be
+     * found through it, and they are exactly what is left holding the port.
+     */
+    private static java.util.List<ProcessHandle> treeOf(long root) {
+        return ProcessHandle.of(root).map(handle -> {
+            java.util.List<ProcessHandle> all = new java.util.ArrayList<>();
+            handle.descendants().forEach(all::add);
+            all.add(handle);
+            return all;
+        }).orElseGet(java.util.List::of);
+    }
+
+    private static boolean anyAlive(java.util.List<ProcessHandle> tree) {
+        return tree.stream().anyMatch(ProcessHandle::isAlive);
+    }
+
+    /** The forceful end, whole tree, with the notice an operator has always seen. */
+    private void killTree(java.util.List<ProcessHandle> tree) {
+        tree.forEach(ProcessHandle::destroyForcibly);
         console.append("[hydra] server killed");
         changeState(ServerState.OFFLINE);
         PidFile.delete(directory);

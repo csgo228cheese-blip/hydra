@@ -40,7 +40,11 @@ public record CoreConfig(
         String publicAddress,
         Database database,
         // Whether this core updates itself from its published releases without being asked.
-        boolean autoUpdate) {
+        boolean autoUpdate,
+        // Whether the one check at startup happens at all.
+        boolean updateCheck,
+        // Minutes between checks in the background; 0 means never.
+        int updateIntervalMinutes) {
 
     /**
      * Whether accounts carry an email address at all, and how mail leaves this panel.
@@ -318,7 +322,7 @@ public record CoreConfig(
                       List<Integer> ownedPorts, String panelUrl, String nodeToken, Owner owner, Email email,
                       String publicAddress) {
         this(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, Database.DISABLED, false);
+                publicAddress, Database.DISABLED, false, true, 0);
     }
 
     /** Wings' default daemon port; the panel's node configuration has to agree with it. */
@@ -410,6 +414,8 @@ public record CoreConfig(
                 ? parsePortList(environment.get("HYDRA_OWNED_PORTS"))
                 : null;
         Boolean autoUpdate = booleanFromEnvironment(environment, "HYDRA_AUTO_UPDATE");
+        Boolean checkFromEnvironment = booleanFromEnvironment(environment, "HYDRA_UPDATE_CHECK");
+        Integer interval = intervalFromEnvironment(environment, "HYDRA_UPDATE_INTERVAL_MINUTES");
 
         return new CoreConfig(
                 base.listenHost(),
@@ -423,7 +429,9 @@ public record CoreConfig(
                 base.email(),
                 base.publicAddress(),
                 base.database(),
-                autoUpdate != null ? autoUpdate : base.autoUpdate());
+                autoUpdate != null ? autoUpdate : base.autoUpdate(),
+                checkFromEnvironment != null ? checkFromEnvironment : base.updateCheck(),
+                interval != null ? interval : base.updateIntervalMinutes());
     }
 
     /**
@@ -521,12 +529,34 @@ public record CoreConfig(
         }
         try {
             CoreConfig parsed = GSON.fromJson(raw, CoreConfig.class);
+            parsed = withUpdateDefaultsFrom(raw, parsed);
             if (parsed == null) {
                 throw new IOException(file.getFileName() + " is empty");
             }
             return parsed;
         } catch (RuntimeException e) {
             throw new IOException(file.getFileName() + " is not readable as configuration: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The same configuration, with the two update settings a file written before them cannot carry.
+     *
+     * <p>GSON leaves a missing primitive at its zero value, so a configuration from an older core would read as
+     * "no startup check" - the opposite of the default. What the file says decides, not the absence of keys it
+     * never heard of.
+     */
+    static CoreConfig withUpdateDefaultsFrom(String raw, CoreConfig parsed) {
+        try {
+            JsonObject json = JsonParser.parseString(raw).getAsJsonObject();
+            boolean check = json.has("updateCheck") ? parsed.updateCheck() : true;
+            int interval = json.has("updateIntervalMinutes") ? parsed.updateIntervalMinutes() : 0;
+            if (check == parsed.updateCheck() && interval == parsed.updateIntervalMinutes()) {
+                return parsed;
+            }
+            return parsed.withUpdates(check, interval);
+        } catch (RuntimeException e) {
+            return parsed;
         }
     }
 
@@ -538,7 +568,46 @@ public record CoreConfig(
     /** The same configuration with automatic updating set the way an operator just asked for; the caller saves it. */
     public CoreConfig withAutoUpdate(boolean on) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, email, publicAddress, database, on);
+                owner, email, publicAddress, database, on, updateCheck, updateIntervalMinutes);
+    }
+
+    /** The same configuration with the startup check and the background interval set; the caller saves it. */
+    public CoreConfig withUpdates(boolean check, int intervalMinutes) {
+        return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
+                owner, email, publicAddress, database, autoUpdate, check, Math.max(0, intervalMinutes));
+    }
+
+    /**
+     * Whether the one check at startup happens.
+     *
+     * <p>On by default: a core that never says whether it is current is a core nobody can keep current. Off is for
+     * an operator who would rather ask by hand.
+     */
+    public static boolean updateCheckIn(Path file, Map<String, String> environment) {
+        Boolean fromEnvironment = booleanFromEnvironment(environment, "HYDRA_UPDATE_CHECK");
+        if (fromEnvironment != null) {
+            return fromEnvironment;
+        }
+        try {
+            CoreConfig persisted = readIfPresent(file);
+            return persisted == null || persisted.updateCheck();
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Minutes between background update checks, 0 meaning never. Off by default. */
+    public static int updateIntervalIn(Path file, Map<String, String> environment) {
+        Integer fromEnvironment = intervalFromEnvironment(environment, "HYDRA_UPDATE_INTERVAL_MINUTES");
+        if (fromEnvironment != null) {
+            return fromEnvironment;
+        }
+        try {
+            CoreConfig persisted = readIfPresent(file);
+            return persisted == null ? 0 : persisted.updateIntervalMinutes();
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
     }
 
     /**
@@ -568,44 +637,44 @@ public record CoreConfig(
 
     public CoreConfig withNodeCredentials(String url, String token) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, url, token, owner, email,
-                publicAddress, database, autoUpdate);
+                publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     public CoreConfig withOwnedPorts(List<Integer> ports) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ports, panelUrl, nodeToken, owner, email,
-                publicAddress, database, autoUpdate);
+                publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     public CoreConfig withMemoryLimitMb(int memory) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memory, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, database, autoUpdate);
+                publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     public CoreConfig withListenPort(int port) {
         return new CoreConfig(listenHost, port, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken, owner, email,
-                publicAddress, database, autoUpdate);
+                publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     public CoreConfig withOwner(Owner newOwner) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                newOwner, email, publicAddress, database, autoUpdate);
+                newOwner, email, publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     public CoreConfig withEmail(Email newEmail) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, newEmail, publicAddress, database, autoUpdate);
+                owner, newEmail, publicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     /** Pins the address the panel is announced on, instead of having it detected at boot. */
     public CoreConfig withPublicAddress(String newPublicAddress) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, email, newPublicAddress, database, autoUpdate);
+                owner, email, newPublicAddress, database, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     /** Points this core at a MySQL/MariaDB server, or turns database provisioning off with {@link Database#DISABLED}. */
     public CoreConfig withDatabase(Database newDatabase) {
         return new CoreConfig(listenHost, listenPort, primaryPort, memoryLimitMb, ownedPorts, panelUrl, nodeToken,
-                owner, email, publicAddress, newDatabase, autoUpdate);
+                owner, email, publicAddress, newDatabase, autoUpdate, updateCheck, updateIntervalMinutes);
     }
 
     private static Integer portFromEnvironment(Map<String, String> environment, String... keys) {
@@ -664,6 +733,21 @@ public record CoreConfig(
             default -> throw new IllegalStateException("the host set " + name + "=<" + raw + ">, which is not a"
                     + " yes or a no");
         };
+    }
+
+    /** Minutes between background update checks, when the host sets one. */
+    private static Integer intervalFromEnvironment(Map<String, String> environment, String name) {
+        String raw = environment.get(name);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            int minutes = Integer.parseInt(raw.trim());
+            return minutes < 0 ? 0 : minutes;
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("the host set " + name + " to a value that is not a number of"
+                    + " minutes: " + raw, e);
+        }
     }
 
     private static List<Integer> parsePortList(String raw) {

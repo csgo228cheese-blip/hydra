@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.1";
+    public static final String VERSION = "1.1.2";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -64,6 +64,11 @@ public final class Launcher {
         }
 
         Path root = Path.of("").toAbsolutePath().normalize();
+        // Every line from here on is coloured by what it is, on its way to the console the host shows: an error is
+        // red, a warning yellow, something finished green, and this core's own lines are grey so a server's output
+        // stands out from them. Installed after the argument handling on purpose: `--version` is read by scripts, and
+        // a script is not a terminal.
+        System.setOut(net.hydra.core.ColouredConsole.over(System.out));
         String takeover = System.getenv(net.hydra.core.HotUpdate.TAKEOVER_KEY);
         boolean takingOver = takeover != null && !takeover.isBlank();
         // Everything that references the running core is held in one place, so that a core which has handed
@@ -122,7 +127,17 @@ public final class Launcher {
         // not delay a core that is ready.
         Thread updateCheck = new Thread(() -> reportUpdate(bootRef.get()), "hydra-update-check");
         updateCheck.setDaemon(true);
-        updateCheck.start();
+        // The single check at startup is the one an operator gets by default; a configuration may turn it off, and a
+        // configuration may ask for a check every so many minutes instead. Both new settings are off by default.
+        if (updateCheckEnabled(root, System.getenv())) {
+            updateCheck.start();
+        }
+        int intervalMinutes = updateInterval(root, System.getenv());
+        if (intervalMinutes > 0) {
+            Thread interval = new Thread(() -> checkEvery(bootRef, root, intervalMinutes), "hydra-update-interval");
+            interval.setDaemon(true);
+            interval.start();
+        }
         // A quiet panel keeps every heap page it ever committed, because nothing allocates enough to make the
         // collector look. This is what gives them back.
         Thread memory = new Thread(() -> trimWhenQuiet(bootRef), "hydra-memory");
@@ -308,6 +323,48 @@ public final class Launcher {
     }
 
     /**
+     * Whether the one check at startup happens, as the host's environment and the configuration file say now.
+     */
+    static boolean updateCheckEnabled(Path root, java.util.Map<String, String> environment) {
+        return net.hydra.core.CoreConfig.updateCheckIn(
+                root.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), environment);
+    }
+
+    /** Minutes between background update checks, 0 meaning never, as the environment and the file say now. */
+    static int updateInterval(Path root, java.util.Map<String, String> environment) {
+        return net.hydra.core.CoreConfig.updateIntervalIn(
+                root.resolve(net.hydra.core.CoreConfig.CONFIG_FILE_NAME), environment);
+    }
+
+    /**
+     * Checks for a newer release every so many minutes, and installs what it finds.
+     *
+     * <p>Off unless the configuration asks for it: an unattended update costs a few seconds of panel time, and that
+     * is a decision an operator makes, not one this core makes for them.
+     */
+    private static void checkEvery(java.util.concurrent.atomic.AtomicReference<Boot> live, Path root, int minutes) {
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(java.time.Duration.ofMinutes(Math.max(1, minutes)).toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            Boot boot = live.get();
+            if (boot == null) {
+                continue;
+            }
+            System.out.println("[hydra] checking for a newer release, as configured, every " + minutes + " minutes");
+            boolean updated = updateNow(boot.updates(), root, updaterFor(live, root),
+                    line -> System.out.println("[hydra] " + line));
+            if (updated) {
+                // The handover has happened: the new core owns the panel, and this thread has nothing left to do.
+                return;
+            }
+        }
+    }
+
+    /**
      * Says once whether a newer release of this core exists.
      *
      * <p>It is a line in the log and nothing more: the panel works without it, and an operator who cannot reach
@@ -445,8 +502,53 @@ public final class Launcher {
                 }
             }
 
+            /**
+             * Hands the panel over to a jar, and never lets a failure take the panel with it.
+             *
+             * <p>A handover that fails takes the process with it, and standard output goes with the process - which
+             * is exactly when somebody needs to read what happened. So every step is written to
+             * <code>runtime/handover.log</code> as well as to the console, and any failure brings the panel back:
+             * a panel that is down is a core nobody can reach or fix.
+             */
             @Override
             public net.hydra.core.HotUpdate.Outcome update(String file, java.util.function.Consumer<String> log) {
+                java.util.function.Consumer<String> console = log;
+                log = line -> {
+                    console.accept(line);
+                    recordHandover(root, line);
+                };
+                try {
+                    return handover(file, log);
+                } catch (RuntimeException | Error e) {
+                    recordHandover(root, "the handover stopped with " + e);
+                    log.accept("the handover stopped with " + e + "; the panel is being brought back");
+                    Boot held = live.get();
+                    if (held != null) {
+                        try {
+                            held.panel().start();
+                            recordHandover(root, "the panel is listening again");
+                        } catch (Exception again) {
+                            recordHandover(root, "the panel could not be restarted: " + again.getMessage());
+                        }
+                    }
+                    return new net.hydra.core.HotUpdate.Outcome(false, "the handover failed: " + e, 0L);
+                }
+            }
+
+            /** One line of a handover, appended where it survives the process that wrote it. */
+            private static void recordHandover(Path root, String line) {
+                try {
+                    Path file = root.resolve("runtime").resolve("handover.log");
+                    java.nio.file.Files.createDirectories(file.getParent());
+                    java.nio.file.Files.writeString(file, java.time.Instant.now() + "  " + line
+                            + System.lineSeparator(), java.nio.charset.StandardCharsets.UTF_8,
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                } catch (IOException | RuntimeException ignored) {
+                    // The journal is for the operator, not for the handover: never fail one over a line it cannot write.
+                }
+            }
+
+            private net.hydra.core.HotUpdate.Outcome handover(String file, java.util.function.Consumer<String> log) {
             Boot boot = live.get();
             if (boot == null) {
                 return new net.hydra.core.HotUpdate.Outcome(false,

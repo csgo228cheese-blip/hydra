@@ -170,6 +170,20 @@ The host's environment supplies the port and the memory ceiling. Everything else
 
   `HYDRA_AUTO_UPDATE=true` in the host's environment does the same and wins over the file, so an egg can
   decide it in its startup variables.
+- `updateCheck` decides whether that one check at startup happens at all. On unless it is turned off:
+  a core that never says whether it is current is a core nobody can keep current.
+- `updateIntervalMinutes` asks for a background check every so many minutes, and a check that finds a newer
+  release installs it at once. Off unless it is written down, because an unattended update costs a few
+  seconds of panel time:
+
+  ```json
+  "autoUpdate": true,
+  "updateIntervalMinutes": 60
+  ```
+
+  Both are also environment variables, which win over the file: `HYDRA_UPDATE_CHECK`,
+  `HYDRA_UPDATE_INTERVAL_MINUTES`. With nothing written down, a core checks once at startup, says what it
+  found, and never updates itself.
 
 ## The panel
 
