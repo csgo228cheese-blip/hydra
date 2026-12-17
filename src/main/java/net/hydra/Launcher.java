@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.3";
+    public static final String VERSION = "1.1.4";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);

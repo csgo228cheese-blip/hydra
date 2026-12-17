@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.3.
+HYDRA Core 1.1.4.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -247,8 +247,11 @@ curl -X POST http://<node>:<port>/api/client/system/updates \
 
 The jar is downloaded from the release and checked against the digest GitHub publishes for that file, so a
 download that arrives short or altered is refused before it can become the process the container runs. A
-transfer that breaks off is picked up where it stopped, up to a few times, because a container's link can be
-slow enough that ten megabytes take an hour and one dropped connection should not lose all of it.
+transfer that breaks off is picked up where it stopped - six attempts, each asking for the rest with a range
+request, with the pause between them growing - because a container's link can be slow enough that ten megabytes
+take an hour and one dropped connection should not lose all of it. A transfer that goes completely quiet for a
+minute is treated as broken rather than read for ever, and a connection gets a minute to be made at all, which is
+what a slow link needs and what "HTTP connect timed out" was.
 Both calls are for administrators, and the result of a check is remembered for ten minutes rather than
 asked again on every page. Nothing about the panel depends on any of it: a core that cannot reach GitHub
 says why and carries on serving.

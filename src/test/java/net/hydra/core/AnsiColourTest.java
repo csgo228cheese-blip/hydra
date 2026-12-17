@@ -7,49 +7,59 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * The core's own colours, and the line a server wrote for itself.
+ * What a colour in the console means: a warning is yellow, an error is red, and nothing else is coloured at all.
  *
- * <p>One classifier serves both shapes that share a console - this core's {@code [hydra] …} lines and a server's own
- * {@code [12:00:00] [Server thread/INFO]: …} - because the point of colour is that an error is red wherever it came
- * from. A line that already carries colour is a server's own and is never touched: that colour is a plugin's, a
- * level's, or a hover, and it is exactly what the operator asked to see.
+ * <p>Most of a console is ordinary - a server's own output, this core's own lines, a download making progress - and
+ * it stays exactly as it arrived, so that a colour always means the same thing wherever it came from. A line that
+ * already carries colour is a server's own and is never touched: that colour is a plugin's, a level's, or a hover,
+ * and it is exactly what the operator asked to see.
  */
 class AnsiColourTest {
 
     @Test
-    void whatWentWrongIsRed() {
-        assertEquals(Ansi.Kind.ERROR, Ansi.kindOf("[hydra] the release could not be downloaded"));
-        assertEquals(Ansi.Kind.ERROR, Ansi.kindOf("[hydra] the install of Paper 26.3 failed: no space left"));
+    void anErrorLevelIsRed() {
         assertEquals(Ansi.Kind.ERROR, Ansi.kindOf("[12:00:00] [Server thread/ERROR]: Could not pass event"));
-        assertTrue(Ansi.coloured("[hydra] the install failed").startsWith(Ansi.RED));
+        assertEquals(Ansi.Kind.ERROR, Ansi.kindOf("[12:00:00] [Server thread/FATAL]: The server has crashed"));
+        assertTrue(Ansi.coloured("[12:00:00] [Server thread/ERROR]: Could not pass event").startsWith(Ansi.RED));
     }
 
     @Test
-    void whatIsNotAsItShouldBeIsYellow() {
-        assertEquals(Ansi.Kind.WARNING, Ansi.kindOf("[hydra] the update check did not answer"));
+    void aWarningLevelIsYellow() {
         assertEquals(Ansi.Kind.WARNING, Ansi.kindOf("[12:00:00] [Server thread/WARN]: Can't keep up"));
-        assertTrue(Ansi.coloured("[hydra] server jar <server.jar> is missing").startsWith(Ansi.YELLOW));
+        assertEquals(Ansi.Kind.WARNING, Ansi.kindOf("[12:00:00] [Server thread/WARNING]: late"));
+        assertTrue(Ansi.coloured("[12:00:00] [Server thread/WARN]: Can't keep up").startsWith(Ansi.YELLOW));
     }
 
+    /**
+     * Everything an operator reads most of the time is left exactly as it is.
+     *
+     * <p>This core's own lines always are, including the ones that report something going wrong: they name no level,
+     * and a console where a failure glows red while a download and an install proceed in white is a console whose
+     * colours can be trusted.
+     */
     @Test
-    void whatFinishedIsGreen() {
-        assertEquals(Ansi.Kind.SUCCESS, Ansi.kindOf("[hydra] the core update to v1.1.1 succeeded"));
-        assertEquals(Ansi.Kind.SUCCESS, Ansi.kindOf("[12:00:00] [Server thread/INFO]: Done (26.559s)!"));
-        assertEquals(Ansi.Kind.SUCCESS, Ansi.kindOf("[hydra] version 1.1.1 is the newest release"));
+    void everythingElseIsLeftAlone() {
+        for (String line : new String[] {
+                "[hydra] version 1.1.2 is running; v1.1.3 is published: installing it",
+                "[hydra] downloading https://github.com/example/hydra/releases/download/v1.1.3/core.jar",
+                "[hydra] the release could not be downloaded: HTTP connect timed out; nothing was changed",
+                "[hydra] the core keeps running as it is",
+                "[hydra] checking example/hydra for a newer release",
+                "[hydra] version 1.1.3 is the newest release",
+                "[hydra] the install of Paper 26.3 failed: no space left",
+                "[12:00:00] [Server thread/INFO]: Done (26.559s)! For help, type \"help\"",
+                "[12:00:00] [Server thread/INFO]: Preparing spawn area: 42%"}) {
+            assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf(line), line);
+            assertEquals(line, Ansi.coloured(line), line);
+            assertFalse(Ansi.hasSequences(Ansi.coloured(line)), line);
+        }
     }
 
+    /** A word that merely starts like a level is a word: a player called Warner is not a warning. */
     @Test
-    void thisCoresOwnLinesAreGreySoAServersStandOut() {
-        assertEquals(Ansi.Kind.NOTE, Ansi.kindOf("[hydra] asked 3 process(es) to stop"));
-        assertTrue(Ansi.coloured("[hydra] downloading the server jar").startsWith(Ansi.GREY));
-    }
-
-    @Test
-    void theBulkOfAConsoleIsLeftAlone() {
-        assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf("[12:00:00] [Server thread/INFO]: Preparing spawn area: 42%"));
-        assertEquals("[12:00:00] [Server thread/INFO]: Preparing spawn area: 42%",
-                Ansi.coloured("[12:00:00] [Server thread/INFO]: Preparing spawn area: 42%"));
-        assertFalse(Ansi.hasSequences(Ansi.coloured("[12:00:00] [Server thread/INFO]: Loading properties")));
+    void aLevelIsAWordOfItsOwn() {
+        assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf("[12:00:00] [Server thread/INFO]: <Warner> warn me later"));
+        assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf("[12:00:00] [Server thread/INFO]: <Warner> hello"));
     }
 
     @Test
@@ -65,21 +75,26 @@ class AnsiColourTest {
         assertEquals("", Ansi.coloured(""));
         assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf(""));
         assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf(null));
+        assertEquals(Ansi.Kind.PLAIN, Ansi.kindOf("   "));
     }
 
     @Test
-    void theColouredConsoleColoursPerLineAndLeavesTheCharactersOfANameAlone() {
+    void theColouredConsoleColoursOnlyTheLevelsAndLeavesTheCharactersOfANameAlone() {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         java.io.PrintStream stream = ColouredConsole.over(out);
 
-        stream.println("[hydra] the install failed");
+        stream.println("[12:00:00] [Server thread/ERROR]: Could not pass event");
         stream.println("[12:00:00] [Server thread/INFO]: Игрок Утюг зашёл на сервер");
         stream.flush();
 
         String written = out.toString(java.nio.charset.StandardCharsets.UTF_8);
-        assertTrue(written.contains(Ansi.RED + "[hydra] the install failed"), written);
+        assertTrue(written.contains(Ansi.RED + "[12:00:00] [Server thread/ERROR]: Could not pass event"
+                + Ansi.RESET), written);
         assertTrue(written.contains("Игрок Утюг"), "a name survives the colouring: " + written);
-        assertTrue(written.contains(Ansi.RESET), written);
+        assertTrue(written.contains("[12:00:00] [Server thread/INFO]: Игрок Утюг"), written);
+        assertEquals(written.indexOf("[12:00:00] [Server thread/INFO]"),
+                written.lastIndexOf("[12:00:00] [Server thread/INFO]"),
+                "the ordinary line is written once, uncoloured: " + written);
     }
 
     /**
@@ -93,10 +108,10 @@ class AnsiColourTest {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         java.io.PrintStream stream = ColouredConsole.over(out);
 
-        stream.println("[hydra] the install failed");
+        stream.println("[12:00:00] [Server thread/ERROR]: the install failed");
         stream.flush();
 
-        assertEquals(Ansi.RED + "[hydra] the install failed" + Ansi.RESET + System.lineSeparator(),
-                out.toString(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(Ansi.RED + "[12:00:00] [Server thread/ERROR]: the install failed" + Ansi.RESET
+                + System.lineSeparator(), out.toString(java.nio.charset.StandardCharsets.UTF_8));
     }
 }

@@ -6,12 +6,13 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * This core's console, coloured on its way out: red for what went wrong, yellow for what is not as it should be,
- * green for what finished, grey for this core's own lines among a server's.
+ * This core's console, coloured on its way out: a warning yellow, an error red, and everything else exactly as it
+ * was written.
  *
  * <p>Only whole lines are coloured, and only on their way to the console the host shows. A line a server wrote for
- * itself already carries its own colour and is left exactly as it arrived; a line that arrived plain is coloured by
- * what it says (see {@link Ansi#coloured}).
+ * itself already carries its own colour and is left exactly as it arrived; a line that arrived plain is coloured
+ * when it names a warning or an error level (see {@link Ansi#coloured}) and is otherwise left alone, so a colour
+ * in the console always means the same thing.
  *
  * <p>Lines are collected as bytes rather than as characters, because a player's name or a chat message can be any
  * unicode and a write boundary can fall in the middle of one: decoding only complete lines is what keeps a name

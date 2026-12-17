@@ -31,7 +31,10 @@ public final class HttpClients {
         }
         HttpClient built = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
+                // A minute for a connection, because a container's link can be slow enough that twenty seconds is
+                // not enough to reach GitHub at all - which is what "HTTP connect timed out" is. A caller that will
+                // not wait that long says so with its own request timeout, and those are all shorter than this.
+                .connectTimeout(Duration.ofSeconds(60))
                 .build();
         // Two threads that need it at once must not each keep one: the loser's client is collected.
         return SHARED.compareAndSet(null, built) ? built : SHARED.get();

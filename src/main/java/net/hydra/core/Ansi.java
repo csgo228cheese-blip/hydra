@@ -41,54 +41,45 @@ public final class Ansi {
 
     // ------------------------------------------------------------------ the core's own colours
 
-    /** The colours this core writes its own lines in. A terminal is what reads them. */
+    /** The colours a console normally needs: a warning, and something that went wrong. */
     public static final String RESET = "\u001B[0m";
     public static final String RED = "\u001B[31m";
-    public static final String GREEN = "\u001B[32m";
     public static final String YELLOW = "\u001B[33m";
-    public static final String CYAN = "\u001B[36m";
-    public static final String GREY = "\u001B[90m";
 
-    /** What an operator is looking at, which is what decides its colour. */
+    /** A line's level, which is the only thing about it that decides whether it carries a colour. */
     public enum Kind {
-        /** Something went wrong and somebody has to act. */
+        /** Something went wrong. */
         ERROR,
-        /** Something is not as it should be, and the core carries on. */
+        /** Something is not as it should be, and whoever it is carries on. */
         WARNING,
-        /** Something finished, or answered the question it was asked. */
-        SUCCESS,
-        /** A detail of work in progress: this core's own lines among a server's. */
-        NOTE,
-        /** Nothing worth colouring: the bulk of a console. */
+        /** Everything else, which is most of a console and is left exactly as it arrived. */
         PLAIN
     }
 
+    /** The level a logger prints: {@code ERROR}, {@code FATAL} or {@code SEVERE}, closed by {@code ]} or {@code :}. */
+    private static final Pattern ERROR_LEVEL = Pattern.compile("\\b(ERROR|FATAL|SEVERE)(\\]|:)");
+
+    /** The same for a warning: {@code WARN} and {@code WARNING}. */
+    private static final Pattern WARNING_LEVEL = Pattern.compile("\\bWARN(ING)?(\\]|:)");
+
     /**
-     * The kind of a line, read from the words it carries.
+     * The kind of a line, read from the level it names.
      *
-     * <p>Two shapes share one console: this core's own {@code [hydra] …} lines, and a server's
-     * {@code [12:00:00] [Server thread/INFO]: …} lines. One classifier for both is what makes an error red wherever
-     * it came from, which is the whole point of colour in a console nobody reads line by line.
+     * <p>Only a level counts, and only in the shape a logger prints it - {@code [Server thread/ERROR]: …} - so a
+     * server's own errors and warnings are what carries a colour and everything else stays plain: this core's own
+     * lines, a server's ordinary output, a download making progress. A colour in the console then always means the
+     * same thing, and a player who happens to write the word "warn" in chat does not turn his own line yellow.
      */
     public static Kind kindOf(String line) {
         if (line == null || line.isBlank()) {
             return Kind.PLAIN;
         }
         String upper = (line.length() > 200 ? line.substring(0, 200) : line).toUpperCase(java.util.Locale.ROOT);
-        if (upper.contains("ERROR") || upper.contains("FATAL") || upper.contains("COULD NOT")
-                || upper.contains("FAILED") || upper.contains("REFUSED") || upper.contains("EXCEPTION")) {
+        if (ERROR_LEVEL.matcher(upper).find()) {
             return Kind.ERROR;
         }
-        if (upper.contains("WARN") || upper.contains("DID NOT") || upper.contains("INTERRUPTED")
-                || upper.contains("IS MISSING") || upper.contains("NOT RUNNING")) {
+        if (WARNING_LEVEL.matcher(upper).find()) {
             return Kind.WARNING;
-        }
-        if (upper.contains("READY") || upper.contains("SUCCEEDED") || upper.contains("TOOK THE PANEL OVER")
-                || upper.contains("IS THE NEWEST") || upper.contains("DONE")) {
-            return Kind.SUCCESS;
-        }
-        if (upper.contains("[HYDRA]")) {
-            return Kind.NOTE;
         }
         return Kind.PLAIN;
     }
@@ -98,18 +89,17 @@ public final class Ansi {
         return switch (kind) {
             case ERROR -> RED;
             case WARNING -> YELLOW;
-            case SUCCESS -> GREEN;
-            case NOTE -> GREY;
             case PLAIN -> "";
         };
     }
 
     /**
-     * The line as an operator should see it: coloured by what it is, unless it already carries colour of its own.
+     * The line as an operator should see it: coloured when it carries a warning or an error, and untouched
+     * otherwise.
      *
-     * <p>A server this core started colours itself ({@code -Dterminal.ansi=true}): that colour is the server's, a
-     * plugin's prefix or a level of its own, and it is left exactly as it arrived. A line that arrives plain - this
-     * core's own, or a server's own log read back after an update - is coloured here.
+     * <p>A line that already carries colour of its own is never touched either: a server this core started colours
+     * itself ({@code -Dterminal.ansi=true}), and that colour is the server's - a plugin's prefix, a level of its
+     * own - so it is left exactly as it arrived.
      */
     public static String coloured(String line) {
         if (line == null || line.isEmpty() || hasSequences(line)) {

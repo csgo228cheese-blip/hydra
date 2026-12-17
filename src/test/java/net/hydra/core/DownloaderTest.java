@@ -203,6 +203,54 @@ class DownloaderTest {
         }
     }
 
+    /**
+     * A transfer that goes quiet is treated as broken instead of being read for ever.
+     *
+     * <p>The request timeout bounds a connection and the answer's headers; nothing bounds a body, so a link that
+     * goes silent half way used to leave the read blocked and an update that had already failed look like one that
+     * never finishes. The server here promises 64 KB, sends one of them and then says nothing more: the download
+     * has to end, on its own, and leave nothing behind.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aTransferThatGoesQuietIsGivenUpOnRatherThanReadForEver(@TempDir Path dir) throws Exception {
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            Thread server = new Thread(() -> {
+                try (java.net.Socket client = socket.accept()) {
+                    java.io.InputStream request = client.getInputStream();
+                    int seen;
+                    StringBuilder head = new StringBuilder();
+                    while ((seen = request.read()) >= 0) {
+                        head.append((char) seen);
+                        if (head.toString().endsWith("\r\n\r\n")) {
+                            break;
+                        }
+                    }
+                    client.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    client.getOutputStream().write(new byte[1024]);
+                    client.getOutputStream().flush();
+                    // And then nothing at all: not a closed connection, a silent one.
+                    Thread.sleep(60_000L);
+                } catch (IOException | InterruptedException ignored) {
+                    // The client hung up, which is what the downloader is expected to do.
+                }
+            }, "quiet-server");
+            server.setDaemon(true);
+            server.start();
+
+            Downloader impatient = new Downloader("test", java.time.Duration.ofSeconds(5),
+                    java.time.Duration.ofMillis(300), 1);
+            IOException error = assertThrows(IOException.class, () -> impatient.download(
+                    software("http://127.0.0.1:" + socket.getLocalPort() + "/jar", sha256Of(JAR),
+                            Software.Checksum.SHA256), dir));
+
+            assertFalse(error instanceof java.net.SocketTimeoutException, "the read was unblocked: " + error);
+            assertFalse(Files.exists(dir.resolve("paper.jar")), "a half transfer must not be installed");
+            assertNoPartialFilesIn(dir);
+        }
+    }
+
     @Test
     void aDownloadThatDoesNotMatchIsDeletedAndRefused(@TempDir Path dir) {
         HttpServer server = null;

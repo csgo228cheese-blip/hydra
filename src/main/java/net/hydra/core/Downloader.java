@@ -8,6 +8,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -15,38 +16,65 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Fetches a file and refuses to keep it unless the checksum matches.
  *
- * <p>Three details matter more than they look. The download lands in a temporary file next to its
- * destination and is only moved into place after it verifies, so a truncated or tampered download
- * can never become the jar we run. The temporary file is always removed, including on failure -
- * a failed download that leaves 60 MB behind is a failed download that runs the disk out. And a
- * transfer that breaks off is picked up where it stopped, because a container's link can be slow
- * enough that ten megabytes take an hour, and losing all of it to one dropped connection is a
- * release that cannot be installed at all.
+ * <p>Four details matter more than they look. The download lands in a temporary file next to its destination and is
+ * only moved into place after it verifies, so a truncated or tampered download can never become the jar we run. The
+ * temporary file is always removed, including on failure - a failed download that leaves 60 MB behind is a failed
+ * download that runs the disk out. A transfer that breaks off is picked up where it stopped, because a container's
+ * link can be slow enough that ten megabytes take an hour and losing all of it to one dropped connection is a
+ * release that cannot be installed at all. And a transfer that simply goes quiet is given up on rather than read
+ * for ever: a link that produces nothing for a minute is not a link that is about to produce something.
  */
 public final class Downloader {
 
-    /** A download that has not produced a byte in this long is not going to. */
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(30);
+    /** How long the server is given to answer at all: the connection, and then the headers of its answer. */
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(60);
+
+    /** How long a transfer may produce nothing at all before it is treated as broken. */
+    private static final Duration STALL_TIMEOUT = Duration.ofSeconds(60);
+
+    /** How often a transfer in progress is looked at, to notice that it has stopped moving. */
+    private static final long STALL_CHECK_MILLIS = 5_000L;
 
     /** How many times a transfer that broke off is picked up again before it is given up on. */
-    private static final int MAX_TRANSFER_ATTEMPTS = 4;
+    private static final int MAX_TRANSFER_ATTEMPTS = 6;
 
-    /** How long to let a link settle before asking it for the rest. */
+    /** How long to let a link settle before asking it for the rest. It grows with each attempt. */
     private static final Duration RETRY_PAUSE = Duration.ofSeconds(3);
+
+    /** How long that pause is allowed to grow to. */
+    private static final Duration RETRY_PAUSE_CAP = Duration.ofSeconds(30);
 
     private final HttpClient http;
     private final String userAgent;
+    private final Duration responseTimeout;
+    private final Duration stallTimeout;
+    private final int attempts;
 
     public Downloader() {
         this("hydra-core");
     }
 
     public Downloader(String userAgent) {
+        this(userAgent, RESPONSE_TIMEOUT, STALL_TIMEOUT, MAX_TRANSFER_ATTEMPTS);
+    }
+
+    /**
+     * The same with the patience spelled out.
+     *
+     * <p>A seam for tests, and it exists for one reason: a transfer that goes quiet can only be shown to end in a
+     * minute, and a suite that waits a minute for that is a suite nobody runs.
+     */
+    Downloader(String userAgent, Duration responseTimeout, Duration stallTimeout, int attempts) {
         this.userAgent = userAgent;
+        this.responseTimeout = responseTimeout;
+        this.stallTimeout = stallTimeout;
+        this.attempts = attempts;
         this.http = HttpClients.shared();
     }
 
@@ -104,12 +132,13 @@ public final class Downloader {
             return;
         }
         IOException broken = null;
-        for (int attempt = 1; attempt <= MAX_TRANSFER_ATTEMPTS; attempt++) {
+        long arrived = 0L;
+        for (int attempt = 1; attempt <= attempts; attempt++) {
             // What is already on disk is what this attempt does not ask for again. Read from the file rather than
             // remembered, so a partial write that was not flushed is not mistaken for bytes the server has.
-            long already = Files.exists(target) ? Files.size(target) : 0L;
+            arrived = Files.exists(target) ? Files.size(target) : 0L;
             try {
-                transfer(uri, target, already, progress, attempt);
+                transfer(uri, target, arrived, progress, attempt);
                 return;
             } catch (RefusedException e) {
                 throw e;
@@ -120,13 +149,16 @@ public final class Downloader {
                 }
                 broken = e;
             }
-            if (attempt < MAX_TRANSFER_ATTEMPTS) {
+            if (attempt < attempts) {
+                long pause = Math.min(RETRY_PAUSE_CAP.toMillis(), RETRY_PAUSE.toMillis() * attempt);
                 System.out.println("[hydra] the transfer broke off after " + Files.size(target) + " bytes ("
-                        + broken.getMessage() + "); asking for the rest");
-                Thread.sleep(RETRY_PAUSE.toMillis());
+                        + broken.getMessage() + "); attempt " + (attempt + 1) + " of " + attempts
+                        + " asks for the rest in " + (pause / 1000) + " s");
+                Thread.sleep(pause);
             }
         }
-        throw broken;
+        throw new IOException(broken.getMessage() + " (it broke off " + attempts + " times; " + arrived
+                + " bytes had arrived by then)", broken);
     }
 
     /**
@@ -138,7 +170,7 @@ public final class Downloader {
     private void transfer(URI uri, Path target, long already, java.util.function.LongConsumer progress, int attempt)
             throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
-                .timeout(READ_TIMEOUT)
+                .timeout(responseTimeout)
                 .header("User-Agent", userAgent)
                 .GET();
         if (already > 0) {
@@ -173,28 +205,37 @@ public final class Downloader {
             throw new RefusedException("the download answered " + status + " for " + uri);
         }
         long declared = response.headers().firstValueAsLong("content-length").orElse(-1L);
-        java.nio.file.OpenOption[] how = already > 0
-                ? new java.nio.file.OpenOption[] {StandardOpenOption.WRITE, StandardOpenOption.APPEND}
-                : new java.nio.file.OpenOption[] {StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
+        OpenOption[] how = already > 0
+                ? new OpenOption[] {StandardOpenOption.WRITE, StandardOpenOption.APPEND}
+                : new OpenOption[] {StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
                         StandardOpenOption.CREATE};
         long total = already;
         try (OutputStream out = Files.newOutputStream(target, how)) {
             try (InputStream in = response.body()) {
-                byte[] buffer = new byte[64 * 1024];
-                long reported = total;
-                int read;
-                while ((read = in.read(buffer)) >= 0) {
-                    if (Thread.currentThread().isInterrupted()) {
-                        // A shutdown, or an operator who removed the server, must stop the transfer
-                        // rather than finish writing a jar into a directory that is going away.
-                        throw new IOException("the download was interrupted");
+                AtomicLong lastByteAt = new AtomicLong(System.currentTimeMillis());
+                AtomicBoolean reading = new AtomicBoolean(true);
+                Thread stall = stallWatch(in, lastByteAt, reading, uri);
+                try {
+                    byte[] buffer = new byte[64 * 1024];
+                    long reported = total;
+                    int read;
+                    while ((read = in.read(buffer)) >= 0) {
+                        if (Thread.currentThread().isInterrupted()) {
+                            // A shutdown, or an operator who removed the server, must stop the transfer
+                            // rather than finish writing a jar into a directory that is going away.
+                            throw new IOException("the download was interrupted");
+                        }
+                        out.write(buffer, 0, read);
+                        total += read;
+                        lastByteAt.set(System.currentTimeMillis());
+                        if (total - reported >= 5L * 1024 * 1024) {
+                            reported = total;
+                            progress.accept(total);
+                        }
                     }
-                    out.write(buffer, 0, read);
-                    total += read;
-                    if (total - reported >= 5L * 1024 * 1024) {
-                        reported = total;
-                        progress.accept(total);
-                    }
+                } finally {
+                    reading.set(false);
+                    stall.interrupt();
                 }
             }
         }
@@ -205,6 +246,43 @@ public final class Downloader {
             // for the rest of it, and the checksum is still what decides whether any of it is kept.
             throw new IOException("the transfer ended after " + (total - already) + " of " + declared + " bytes");
         }
+    }
+
+    /**
+     * A watchdog for a transfer that has stopped moving.
+     *
+     * <p>The request timeout bounds the connection and the answer's headers, and a body is bounded by nothing at
+     * all: a link that goes quiet half way leaves the read blocked, so an update that has already failed shows
+     * itself as one that never finishes. A body that has produced nothing for {@link #STALL_TIMEOUT} is broken; the
+     * stream is closed, which is what unblocks the read, and the attempt ends as any other broken one does - with a
+     * retry that asks for the rest.
+     */
+    private Thread stallWatch(InputStream body, AtomicLong lastByteAt, AtomicBoolean reading, URI uri) {
+        // The check is a look, not a poll for work: often enough to catch a stall soon after it starts, and never
+        // more often than half the quiet period itself, so a test that asks for a short one is not made to wait.
+        long check = Math.max(50L, Math.min(STALL_CHECK_MILLIS, stallTimeout.toMillis() / 2));
+        Thread watcher = new Thread(() -> {
+            while (reading.get()) {
+                try {
+                    Thread.sleep(check);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (System.currentTimeMillis() - lastByteAt.get() > stallTimeout.toMillis()) {
+                    System.out.println("[hydra] the transfer of " + uri + " has produced nothing for "
+                            + stallTimeout.toSeconds() + " s; treating it as broken");
+                    try {
+                        body.close();
+                    } catch (IOException ignored) {
+                        // Closing is how the read is unblocked; a close that fails still leaves it to the caller.
+                    }
+                    return;
+                }
+            }
+        }, "hydra-download-stall");
+        watcher.setDaemon(true);
+        watcher.start();
+        return watcher;
     }
 
     /** Where a {@code bytes 0-99/100} answer says the piece starts, or -1 when it does not say. */
