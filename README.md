@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.8.
+HYDRA Core 1.1.9.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -315,11 +315,20 @@ the endpoint map, recipes, and `tools/hydra-api.ps1`.
 
 ## Licence and credits
 
-This project is under the MIT licence, in `LICENSE`. It was GPL-3.0 until 1.1.8; nothing in it came from a
-copyleft work, so the change is a permission rather than a revocation - everybody who took it under the GPL
-keeps those rights.
+This project is under the GNU Affero General Public License v3.0, in `LICENSE`. The text there is the
+canonical one, unmodified, so tooling recognises it as AGPL-3.0.
+
+AGPL is the licence this project wants to be under: it is free to use, run, modify and sell, and section 13
+adds one thing - whoever offers it to others as a network service has to offer them the source of the
+version they are being served. A panel is exactly that kind of program, so the rule lands on us as well:
+each release is built from a tag in this repository, and that tag is the source of the jar.
+
+Earlier releases were MIT (1.1.8 and before) and GPL-3.0 before that. A licence cannot be taken back from
+anybody who already received the code, so those copies keep the permissions they came with; 1.1.9 is the
+first release under AGPL.
 
 The interface is Pterodactyl's built frontend, redistributed under its MIT licence, which ships inside
 the jar as `src/main/resources/web/pterodactyl-LICENSE.md`. The daemon API this core implements is the
 one Wings speaks, also MIT licensed; `docs/API_CONTRACT.md` records where this core follows it exactly
-and where it deliberately does not.
+and where it deliberately does not. Both notices travel inside the jar, together with this project's own
+`LICENSE`, and the MIT parts stay MIT: their terms are compatible with being carried in an AGPL work.

@@ -12,11 +12,12 @@
 
   <licenses>
     <license>
-      <name>MIT License</name>
-      <url>https://opensource.org/license/mit</url>
+      <name>GNU Affero General Public License v3.0</name>
+      <url>https://www.gnu.org/licenses/agpl-3.0.html</url>
       <distribution>repo</distribution>
       <comments>The built Pterodactyl interface this jar carries keeps its own MIT notice
-        (web/pterodactyl-LICENSE.md).</comments>
+        (web/pterodactyl-LICENSE.md), and so does the MIT-licensed daemon contract this core
+        follows.</comments>
     </license>
   </licenses>
 

@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.8";
+    public static final String VERSION = "1.1.9";
 
     /**
      * One update at a time.

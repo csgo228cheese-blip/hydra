@@ -21,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import net.hydra.Launcher;
 import net.hydra.core.ActivityLog;
 import net.hydra.core.ApiKeys;
 import net.hydra.core.Authorizer;
@@ -2319,6 +2320,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
      */
     private void adminOverview(HttpServletResponse response) throws IOException {
         JsonObject answer = new JsonObject();
+        // The running version, so the screen that says what this node runs can also say where its source is.
+        answer.addProperty("version", Launcher.VERSION);
         List<Instance> instances = core.instances();
         int live = (int) instances.stream()
                 .filter(instance -> core.runtime(instance.id()).map(ServerRuntime::isAlive).orElse(false))

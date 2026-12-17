@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import net.hydra.Launcher;
 import net.hydra.core.Instance;
 import net.hydra.core.Permission;
 import net.hydra.core.UserStore;
@@ -338,6 +339,8 @@ class StartupAndActivityTest {
 
         assertEquals(200, answer.statusCode(), answer.body());
         JsonObject data = panel.json(answer);
+        assertEquals(Launcher.VERSION, data.get("version").getAsString(),
+                "the overview names the version it runs, because the licence notice it draws names it too");
         assertEquals(1, data.get("servers_total").getAsInt());
         assertTrue(data.has("accounts") && data.has("invites") && data.has("activity"), answer.body());
         assertEquals("survival", data.getAsJsonArray("servers").get(0).getAsJsonObject().get("id").getAsString());

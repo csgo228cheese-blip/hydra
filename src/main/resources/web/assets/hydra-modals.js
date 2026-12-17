@@ -1289,6 +1289,19 @@
                     (data.activity || []).map(function (row) {
                         return [new Date(row.when).toLocaleString(), row.actor || '-', row.description, row.server || '-'];
                     })));
+                // AGPL section 13 asks the one who serves the program to offer its source to the people using it
+                // remotely, and this is the screen that says what is running. The version comes from the core, so
+                // the note names what is actually installed rather than what this file was written against.
+                var licence = element('p', 'text-xs text-neutral-400 mt-6',
+                    'HYDRA Core ' + (data.version || '') + ', under the GNU Affero General Public License v3.0. Source: ');
+                var source = element('a', '', 'github.com/csgo228cheese-blip/hydra');
+                source.href = 'https://github.com/csgo228cheese-blip/hydra';
+                source.target = '_blank';
+                source.rel = 'noreferrer';
+                source.setAttribute('style', 'color:#60a5fa');
+                licence.appendChild(source);
+                licence.appendChild(document.createTextNode('.'));
+                view.body.appendChild(licence);
                 view.addButton('Close', C.text, function () { view.close(); });
             })
             .catch(function (error) {

@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.8. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.9. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
