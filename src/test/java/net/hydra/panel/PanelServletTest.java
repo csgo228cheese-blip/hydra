@@ -269,8 +269,9 @@ class PanelServletTest {
         assertTrue(permissions.has("file"), permissions.toString());
         assertTrue(permissions.has("database"),
                 "databases are wired now, so the group belongs in the dialog: " + permissions);
-        assertFalse(permissions.has("allocation"),
-                "a group we cannot honour must not be offered in the subuser dialog");
-        assertFalse(permissions.has("sftp"), permissions.toString());
+        assertTrue(permissions.has("allocation"),
+                "port allocations are wired now too, so their group belongs in the dialog: " + permissions);
+        assertFalse(permissions.has("sftp"),
+                "a group we cannot honour must not be offered in the subuser dialog: " + permissions);
     }
 }

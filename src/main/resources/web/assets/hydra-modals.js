@@ -1099,23 +1099,29 @@
      *
      * <p>One code, one account, and it stops working after it is used or when it expires. The codes are this core's
      * own; the account section is where somebody who may hand out access expects to find them.
+     *
+     * <p>The card is the account page's own: its ContentBox renders the title as ContentBox___StyledH and the body
+     * as ContentBox___StyledDiv inside a wrapper that carries no class at all. Those compiled classes are the only
+     * stable handles the page gives. Looking for the TitledGreyBox cards used elsewhere found nothing here, so no
+     * invitation card was ever drawn.
      */
     function installInvitesCard() {
         var id = 'hydra-invites-card';
         if (!admin() || document.getElementById(id)) {
             return;
         }
-        var template = document.querySelector('[class*="TitledGreyBox"]');
+        var bodyTemplate = document.querySelector('[class*="ContentBox___StyledDiv"]');
+        var template = bodyTemplate ? bodyTemplate.parentNode : null;
         if (!template) {
             return;
         }
         var card = template.cloneNode(true);
         card.id = id;
-        var title = card.querySelector('[class*="TitledGreyBox"][class*="StyledP"]');
+        var title = card.querySelector('[class*="ContentBox___StyledH"]');
         if (title) {
             title.textContent = 'Invitation codes';
         }
-        var body = card.querySelector('[class*="TitledGreyBox"][class*="StyledDiv3"]') || card;
+        var body = card.querySelector('[class*="ContentBox___StyledDiv"]') || card;
         body.innerHTML = '';
         var note = element('p', C.help, 'One code, one account: it stops working after it is used or when it expires.');
         var row = element('div', 'mt-4 text-right');
@@ -1479,17 +1485,48 @@
             }
         }
     }
+    /**
+     * The "New Server" button, which belongs on the list of servers and nowhere else.
+     *
+     * <p>The interface is one document: following a server from the list re-renders the page that is already
+     * there instead of loading a new one. A button written into the document for the list therefore stayed on
+     * screen over a console, a file browser and a settings page - a floating button on every screen an operator
+     * opened. So it follows the route: drawn while the address is the list and taken away the moment it is not.
+     */
+    function installNewServerButton() {
+        var existing = document.getElementById('hydra-new-server');
+        if (window.location.pathname !== '/') {
+            if (existing) {
+                existing.parentNode.removeChild(existing);
+            }
+            return;
+        }
+        if (existing) {
+            return;
+        }
+        if (!document.getElementById('hydra-new-server-style')) {
+            var style = element('style', '');
+            style.id = 'hydra-new-server-style';
+            style.textContent = '.hydra-link{position:fixed;right:1rem;bottom:1rem;z-index:50;'
+                    + 'background:#2563eb;color:#fff;padding:.6rem 1rem;border-radius:.35rem;border:0;'
+                    + "font:600 .9rem 'IBM Plex Sans',system-ui,sans-serif;text-decoration:none;"
+                    + 'cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.4)}'
+                    + '.hydra-link:hover{background:#1d4ed8}';
+            document.head.appendChild(style);
+        }
+        var button = element('button', 'hydra-link', '+ New Server');
+        button.type = 'button';
+        button.id = 'hydra-new-server';
+        button.addEventListener('click', function (event) {
+            event.preventDefault();
+            newServer();
+        });
+        document.body.appendChild(button);
+    }
 // ------------------------------------------------------------------ wiring
 
     function bind() {
-        var button = document.getElementById('hydra-new-server');
-        if (button && !button.dataset.hydraBound) {
-            button.dataset.hydraBound = '1';
-            button.addEventListener('click', function (event) {
-                event.preventDefault();
-                newServer();
-            });
-        }
+        installNewServerButton();
         installDeleteCard();
         installAutostartCard();
         if (window.location.pathname.indexOf("/auth/login") === 0) {
@@ -1508,6 +1545,9 @@
     window.hydraDeleteServer = deleteServer;
 
     new MutationObserver(bind).observe(document.body, { childList: true, subtree: true });
+    // Back and forward change the address without touching the page's elements first, so the button is looked at
+    // then too, not only when the interface re-renders.
+    window.addEventListener('popstate', installNewServerButton);
     bind();
     // A link to the screen this dialog replaced: /new-server sends the browser here with this on the query.
     if (new URLSearchParams(window.location.search).has('new-server')) {

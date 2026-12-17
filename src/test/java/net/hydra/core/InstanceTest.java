@@ -45,6 +45,86 @@ class InstanceTest {
         assertThrows(IllegalArgumentException.class, () -> serverWith(1024, 1, 65536));
     }
 
+    @Test
+    void aPortAndItsNotesAreAllocationsOfThisServerOnly() {
+        Instance server = serverWith(1024, 1, 25565);
+
+        Instance withExtra = server.withAllocation(25570, "  voice  ");
+        assertEquals(25570, withExtra.allocations().get(0).port());
+        assertEquals("voice", withExtra.allocations().get(0).notes(), "the note is trimmed like every other field");
+
+        // Repeating a port is an update of its note, not a second copy of it.
+        Instance updated = withExtra.withAllocation(25570, "changed");
+        assertEquals(1, updated.allocations().size());
+        assertEquals("changed", updated.allocations().get(0).notes());
+        assertEquals("changed", withExtra.withAllocationNotes(25570, "changed").allocations().get(0).notes());
+
+        // The primary's note is its own; it is not an extra allocation.
+        Instance noted = server.withAllocationNotes(25565, "game");
+        assertEquals("game", noted.portNotes());
+        assertEquals(0, noted.allocations().size());
+
+        assertThrows(IllegalArgumentException.class, () -> server.withAllocation(70000, ""));
+        assertThrows(IllegalArgumentException.class, () -> server.withAllocationNotes(25599, "nope"));
+        // Asking for the port that is already the primary is a note update, not a second allocation.
+        Instance samePort = server.withAllocation(25565, "game");
+        assertEquals(0, samePort.allocations().size());
+        assertEquals("game", samePort.portNotes());
+    }
+
+    @Test
+    void promotingAnAllocationKeepsTheOldPrimaryAsOneOfTheServersPorts() {
+        Instance server = serverWith(1024, 1, 25565).withAllocationNotes(25565, "game").withAllocation(25570, "voice");
+
+        Instance promoted = server.withPrimaryAllocation(25570);
+        assertEquals(25570, promoted.port());
+        assertEquals("voice", promoted.portNotes());
+        assertEquals(1, promoted.allocations().size());
+        assertEquals(25565, promoted.allocations().get(0).port());
+        assertEquals("game", promoted.allocations().get(0).notes());
+
+        assertEquals(promoted, promoted.withPrimaryAllocation(25570), "promoting the primary is a no-op");
+        assertThrows(IllegalArgumentException.class, () -> server.withPrimaryAllocation(25599));
+    }
+
+    @Test
+    void anAllocationRecordWithAStrayEntryDropsOnlyTheStrayEntry() {
+        Instance server = serverWith(1024, 1, 25565);
+
+        Instance tidied = server.withAllocations("note", java.util.List.of(
+                new Instance.Allocation(25570, "kept"),
+                new Instance.Allocation(25570, "duplicate"),
+                new Instance.Allocation(25565, "the primary is not an extra")));
+        assertEquals(1, tidied.allocations().size(), "a duplicate and the primary are not extra ports");
+        assertEquals("kept", tidied.allocations().get(0).notes(), "the first statement of a port wins");
+    }
+
+    @Test
+    void thePrimaryPortCannotBeReleasedAndTheExtrasCan() {
+        Instance server = serverWith(1024, 1, 25565).withAllocation(25570, "");
+
+        assertThrows(IllegalArgumentException.class, () -> server.withoutAllocation(25565));
+        assertEquals(0, server.withoutAllocation(25570).allocations().size());
+        assertThrows(IllegalArgumentException.class, () -> server.withoutAllocation(25599));
+    }
+
+    @Test
+    void changingThePrimaryToAnAllocatedPortMakesItThePrimaryAndNotAnExtra() {
+        Instance server = serverWith(1024, 1, 25565).withAllocation(25570, "voice");
+
+        Instance moved = server.withPort(25570);
+        assertEquals(25570, moved.port());
+        assertEquals(0, moved.allocations().size(), "a port cannot be both the primary and an extra allocation");
+    }
+
+    @Test
+    void recordingHowAServerStartsKeepsItsDiskLimit() {
+        Instance limited = serverWith(1024, 1, 25565).withDiskMb(4096);
+
+        assertEquals(4096, limited.withLaunch(LaunchMode.JAR, "").diskMb(),
+                "an install that records the launch mode must not forget the server's disk limit");
+    }
+
     private static Instance serverWith(int memoryMb, int cpus, int port) {
         return new Instance("s", "s", "paper.jar", "21", memoryMb, cpus, port, "", "",
                 Instance.Role.SERVER, Instance.Bind.LOOPBACK, false);

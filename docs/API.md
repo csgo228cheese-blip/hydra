@@ -1,6 +1,6 @@
 # HYDRA Core - the client API
 
-HYDRA Core 1.1.5.
+HYDRA Core 1.1.7.
 
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
@@ -154,6 +154,11 @@ Download and upload URLs are signed and short-lived, exactly as Wings issues the
 | POST | `/api/client/servers/{id}/databases/{db}/rotate-password` | a new password for that database's user |
 | DELETE | `/api/client/servers/{id}/databases/{db}` | drop the database and its user |
 | DELETE | `/api/client/databases/orphans` | the databases of servers that no longer exist: each one could not be dropped when its server was deleted; answers `{dropped, failed, reason}` |
+| GET | `/api/client/servers/{id}/network/allocations` | every port this server may use - the primary first, then its extras, each with `id` (the port), `ip`, `ip_alias`, `port`, `notes` and `is_default` |
+| POST | `/api/client/servers/{id}/network/allocations` | assign the next free port from `ownedPorts`; answers with the allocation, or `400` with the reason when the container owns no spare port |
+| POST | `/api/client/servers/{id}/network/allocations/{port}` | `{"notes":"voice"}` - the note kept next to one of its ports |
+| POST | `/api/client/servers/{id}/network/allocations/{port}/primary` | make another of its ports the primary one; the old primary stays as an allocation, and `server.properties` follows the new one |
+| DELETE | `/api/client/servers/{id}/network/allocations/{port}` | release an extra port; the primary answers `400`, and a port of another server is `404` |
 | GET / POST | `/api/client/invites` | the invitation codes an administrator has handed out / mint one (`{max_uses, expires_in_days}`) |
 | DELETE | `/api/client/invites?code=…` | withdraw a code |
 | GET / POST | `/api/client/servers/{id}/schedules` | list / create |

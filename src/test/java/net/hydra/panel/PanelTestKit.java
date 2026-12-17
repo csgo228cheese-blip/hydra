@@ -114,13 +114,32 @@ final class PanelTestKit implements AutoCloseable {
             throw new java.io.IOException("the tests have no network");
         }), false, CoreConfig.Smtp.NONE, "", new net.hydra.core.Marketplace(url -> {
             throw new java.io.IOException("the tests have no catalogue");
-        }), database, sql);
+        }), database, sql, List.of());
+    }
+
+    /**
+     * A stand whose container owns the extra ports an operator declared - which is the pool the Network screen
+     * hands out. Without it there is nowhere to get a second port from, and the screen says so.
+     */
+    static PanelTestKit start(Path root, Core.RuntimeFactory runtimes, List<Integer> ownedPorts) throws Exception {
+        return start(root, runtimes, new SoftwareCatalog(url -> {
+            throw new java.io.IOException("the tests have no network");
+        }), false, CoreConfig.Smtp.NONE, "", new net.hydra.core.Marketplace(url -> {
+            throw new java.io.IOException("the tests have no catalogue");
+        }), CoreConfig.Database.DISABLED, null, ownedPorts);
     }
 
     static PanelTestKit start(Path root, Core.RuntimeFactory runtimes, SoftwareCatalog catalogue, boolean emailEnabled,
                               CoreConfig.Smtp smtp, String panelUrl, net.hydra.core.Marketplace marketplace,
                               CoreConfig.Database database, net.hydra.core.MySqlAdmin sql) throws Exception {
-        CoreConfig config = new CoreConfig("127.0.0.1", 8080, 25565, 0, List.of(), panelUrl, "")
+        return start(root, runtimes, catalogue, emailEnabled, smtp, panelUrl, marketplace, database, sql, List.of());
+    }
+
+    static PanelTestKit start(Path root, Core.RuntimeFactory runtimes, SoftwareCatalog catalogue, boolean emailEnabled,
+                              CoreConfig.Smtp smtp, String panelUrl, net.hydra.core.Marketplace marketplace,
+                              CoreConfig.Database database, net.hydra.core.MySqlAdmin sql, List<Integer> ownedPorts)
+            throws Exception {
+        CoreConfig config = new CoreConfig("127.0.0.1", 8080, 25565, 0, ownedPorts, panelUrl, "")
                 .withEmail(new CoreConfig.Email(emailEnabled, smtp))
                 .withDatabase(database);
         Core core = new Core(root, config, runtimes);

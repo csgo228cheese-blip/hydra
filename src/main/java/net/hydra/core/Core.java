@@ -335,7 +335,12 @@ public final class Core implements AutoCloseable {
 
     private void checkPortIsFree(Instance instance) throws CoreException {
         for (Instance existing : store.all()) {
-            if (!existing.id().equals(instance.id()) && existing.port() == instance.port()) {
+            if (existing.id().equals(instance.id())) {
+                continue;
+            }
+            boolean taken = existing.port() == instance.port()
+                    || existing.allocations().stream().anyMatch(allocation -> allocation.port() == instance.port());
+            if (taken) {
                 throw new CoreException(CoreException.Kind.CONFLICT,
                         "port " + instance.port() + " is already used by server <" + existing.id() + ">");
             }

@@ -194,10 +194,16 @@ class CreateServerTest {
         HttpResponse<String> dashboard = panel.get("/?new-server=1");
 
         assertEquals(200, dashboard.statusCode());
-        assertTrue(dashboard.body().contains("id=\"hydra-new-server\""),
-                "the button that opens it is on the list of servers: " + dashboard.body().length() + " bytes");
         assertTrue(dashboard.body().contains("/assets/hydra-modals.js"),
-                "and so is the dialog it opens");
+                "the dialog that button opens comes with the list: " + dashboard.body().length() + " bytes");
+        // The button is drawn by that script, and only while the address is the list of servers. It used to be
+        // written into the list's own HTML, and because the interface is one document it then followed an
+        // operator onto every server screen - a floating create button over a console or a file browser.
+        HttpResponse<String> script = panel.get("/assets/hydra-modals.js");
+        assertEquals(200, script.statusCode());
+        assertTrue(script.body().contains("id = 'hydra-new-server'"), "the list's button is drawn by the script");
+        assertTrue(script.body().contains("window.location.pathname !== '/'"),
+                "and only while the address is the list of servers");
     }
 
     @Test

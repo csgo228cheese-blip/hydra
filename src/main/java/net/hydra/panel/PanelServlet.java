@@ -2012,6 +2012,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             }
             case "backups" -> backupsApi(request, response, instance, who, parts);
             case "databases" -> databasesApi(request, response, instance, who, parts);
+            case "network" -> networkApi(request, response, instance, who, parts);
             case "schedules" -> schedulesApi(request, response, instance, who, parts);
             default -> fail(response, 501, "NotImplementedException",
                     "this part of the interface is not wired to the core yet: " + path);
@@ -2819,26 +2820,6 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         } catch (IOException e) {
             return 0;
         }
-    }
-
-    /**
-     * The server whose console is open, from the interface's own URL ({@code /server/<id>/...}).
-     *
-     * <p>This is how the delete link knows which server it is about without asking the bundle anything: the id
-     * in the address bar is the same id the API uses, so the link is right by construction.
-     */
-    private String serverIdInPath(String path) {
-        if (!path.startsWith("/server/")) {
-            return null;
-        }
-        String rest = path.substring("/server/".length());
-        int slash = rest.indexOf('/');
-        String id = slash < 0 ? rest : rest.substring(0, slash);
-        if (id.isBlank()) {
-            return null;
-        }
-        String decoded = java.net.URLDecoder.decode(id, StandardCharsets.UTF_8);
-        return core.instances().stream().anyMatch(instance -> instance.id().equals(decoded)) ? decoded : null;
     }
 
     /** One of our own pages: the same shape for every screen outside the bundled interface. */
@@ -4513,23 +4494,9 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         limits.addProperty("cpu", instance.cpus() * 100);
         limits.add("threads", null);
 
-        JsonObject allocation = new JsonObject();
-        allocation.addProperty("id", 1);
-        // The address a player types. "0.0.0.0" is what the core binds inside the container, and showing it
-        // in the panel's address box is showing something that cannot be connected to.
-        allocation.addProperty("ip", connectAddressFor(instance, request));
-        allocation.addProperty("ip_alias", "");
-        allocation.addProperty("port", instance.port());
-        allocation.addProperty("notes", "");
-        allocation.addProperty("is_default", true);
         JsonObject allocations = new JsonObject();
         allocations.addProperty("object", "list");
-        JsonArray allocationData = new JsonArray();
-        JsonObject allocationItem = new JsonObject();
-        allocationItem.addProperty("object", "allocation");
-        allocationItem.add("attributes", allocation);
-        allocationData.add(allocationItem);
-        allocations.add("data", allocationData);
+        allocations.add("data", allocationItems(instance, request));
         allocations.add("meta", new JsonObject());
 
         JsonObject variables = new JsonObject();
@@ -4549,7 +4516,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         // host is configured: the screen then hides itself instead of offering something that cannot work.
         // A core running its own MariaDB is configured, so its servers get the limit like any other.
         features.addProperty("databases", databasesConfigured() ? config.database().limitPerServer() : 0);
-        features.addProperty("allocations", 0);
+        features.addProperty("allocations", allocationLimit(instance));
         features.addProperty("backups", 3);
 
         JsonObject attributes = new JsonObject();
@@ -4661,6 +4628,220 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 actorOf(who, request), instance.id(), Map.of("database", recorded.name(),
                         "engine", DatabaseEngines.SQLITE));
         json(response, 200, databaseObject(recorded, true));
+    }
+
+    /**
+     * Every port this server may use, the primary one first, in the shape the interface reads.
+     *
+     * <p>An allocation's id is the port itself: on this node a port belongs to one server at a time, so it names
+     * the allocation for as long as the server has it, and the only thing the interface ever does with the id is
+     * hand it back to this core in a URL.
+     */
+    private JsonArray allocationItems(Instance instance, HttpServletRequest request) {
+        JsonArray items = new JsonArray();
+        items.add(allocationItem(instance, instance.port(), instance.portNotes(), true, request));
+        for (Instance.Allocation extra : instance.allocations()) {
+            items.add(allocationItem(instance, extra.port(), extra.notes(), false, request));
+        }
+        return items;
+    }
+
+    /** One allocation, as the Network screen reads it. */
+    private JsonObject allocationItem(Instance instance, int port, String notes, boolean primary,
+                                      HttpServletRequest request) {
+        JsonObject attributes = new JsonObject();
+        attributes.addProperty("id", port);
+        // The address a player types. "0.0.0.0" is what the core binds inside the container, and showing it
+        // in the panel's address box is showing something that cannot be connected to.
+        attributes.addProperty("ip", connectAddressFor(instance, request));
+        attributes.addProperty("ip_alias", "");
+        attributes.addProperty("port", port);
+        attributes.addProperty("notes", notes);
+        attributes.addProperty("is_default", primary);
+        JsonObject item = new JsonObject();
+        item.addProperty("object", "allocation");
+        item.add("attributes", attributes);
+        return item;
+    }
+
+    /**
+     * How many allocations this server may have: the ones it holds plus every port the container owns that no
+     * server is using. That is the number the Network screen prints as the limit, and its "Create Allocation"
+     * button is shown exactly while there is a port left to hand out.
+     */
+    private int allocationLimit(Instance instance) {
+        return 1 + instance.allocations().size() + freeContainerPorts().size();
+    }
+
+    /**
+     * The ports the container owns that no server uses, in the order the operator declared them.
+     *
+     * <p>{@code ownedPorts} is what the host maps into the container besides its main port; a port outside that
+     * list is not reachable from the internet, so assigning it would be a promise this core cannot keep. The
+     * panel's own port and the container's main port are never handed to a server either.
+     */
+    private List<Integer> freeContainerPorts() {
+        java.util.Set<Integer> taken = new java.util.HashSet<>();
+        taken.add(config.listenPort());
+        taken.add(config.primaryPort());
+        for (Instance one : core.instances()) {
+            taken.add(one.port());
+            for (Instance.Allocation allocation : one.allocations()) {
+                taken.add(allocation.port());
+            }
+        }
+        return config.ownedPorts().stream().filter(port -> !taken.contains(port)).toList();
+    }
+
+    /** The note on one of this server's ports, read back from what was just stored. */
+    private static String notesOf(Instance instance, int port) {
+        if (port == instance.port()) {
+            return instance.portNotes();
+        }
+        return instance.allocations().stream()
+                .filter(allocation -> allocation.port() == port)
+                .map(Instance.Allocation::notes)
+                .findFirst()
+                .orElse("");
+    }
+
+    private static boolean hasAllocation(Instance instance, int port) {
+        return port == instance.port()
+                || instance.allocations().stream().anyMatch(allocation -> allocation.port() == port);
+    }
+
+    private static int allocationPort(String id) {
+        try {
+            return Integer.parseInt(id.trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * The Network screen: the ports this server may use.
+     *
+     * <p>The shapes are Pterodactyl's own, because the screen is: a list is {@code {object:"list", data:[…]}}, the
+     * create, the note and the promotion answer with the single allocation, and a deletion answers 204. A port
+     * that belongs to another server is not found rather than forbidden, which is what the interface's own
+     * middleware answers upstream.
+     */
+    private void networkApi(HttpServletRequest request, HttpServletResponse response, Instance instance,
+                            PanelTokens.Session who, String[] parts) throws IOException {
+        if (!require(who, instance.id(), Permission.ALLOCATIONS, response)) {
+            return;
+        }
+        String method = request.getMethod();
+        String section = parts.length > 2 ? parts[2] : "";
+        String requested = parts.length > 3 ? parts[3] : "";
+        String action = parts.length > 4 ? parts[4] : "";
+        if (!"allocations".equals(section)) {
+            fail(response, 404, "NotFoundHttpException", "The requested resource was not found.");
+            return;
+        }
+        try {
+            if (requested.isEmpty()) {
+                if ("GET".equals(method) || "HEAD".equals(method)) {
+                    JsonArray data = allocationItems(instance, request);
+                    json(response, 200, list("list", data, data.size(), Math.max(1, data.size()), 1));
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    createAllocation(response, instance, who, request);
+                    return;
+                }
+                fail(response, 405, "MethodNotAllowedHttpException", "This method is not supported.");
+                return;
+            }
+            int port = allocationPort(requested);
+            if (port <= 0 || !hasAllocation(instance, port)) {
+                fail(response, 404, "NotFoundHttpException", "No allocation with that id exists for this server.");
+                return;
+            }
+            if ("POST".equals(method) && "primary".equals(action)) {
+                promoteAllocation(response, instance, who, request, port);
+                return;
+            }
+            if ("POST".equals(method) && action.isEmpty()) {
+                noteAllocation(response, instance, who, request, port);
+                return;
+            }
+            if ("DELETE".equals(method) && action.isEmpty()) {
+                deleteAllocation(response, instance, who, request, port);
+                return;
+            }
+            fail(response, 405, "MethodNotAllowedHttpException", "This method is not supported.");
+        } catch (CoreException e) {
+            fail(response, e);
+        } catch (IllegalArgumentException e) {
+            fail(response, 422, "ValidationException", e.getMessage());
+        }
+    }
+
+    /** Hands this server the next port the container owns that nobody is using. */
+    private void createAllocation(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                  HttpServletRequest request) throws IOException, CoreException {
+        List<Integer> free = freeContainerPorts();
+        if (free.isEmpty()) {
+            String detail = config.ownedPorts().isEmpty()
+                    ? "this container owns no extra ports. Declare the ports the host maps into it as ownedPorts"
+                            + " in " + net.hydra.core.CoreConfig.CONFIG_FILE_NAME + " (or HYDRA_OWNED_PORTS),"
+                            + " and then create an allocation again"
+                    : "every port this container owns is already assigned to a server";
+            fail(response, 400, "DisplayException", "Cannot assign additional allocations to this server: " + detail);
+            return;
+        }
+        int port = free.get(0);
+        Instance updated = core.update(instance.withAllocation(port, ""));
+        activity.record("server:allocation.create", "Assigned port " + port + " to " + updated.name(),
+                actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
+        json(response, 200, allocationItem(updated, port, "", false, request));
+    }
+
+    /** Rewrites the note an operator keeps next to a port. The port itself is not touched. */
+    private void noteAllocation(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                HttpServletRequest request, int port) throws IOException, CoreException {
+        JsonObject body = body(request);
+        String notes = body.has("notes") && !body.get("notes").isJsonNull() ? string(body, "notes", "") : "";
+        if (notes.length() > 255) {
+            fail(response, 422, "ValidationException", "The notes may not be longer than 255 characters.");
+            return;
+        }
+        Instance updated = core.update(instance.withAllocationNotes(port, notes));
+        activity.record("server:allocation.notes", "Changed the note on port " + port + " of " + updated.name(),
+                actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
+        json(response, 200, allocationItem(updated, port, notesOf(updated, port), port == updated.port(), request));
+    }
+
+    /**
+     * Makes another of the server's ports the one that faces the world.
+     *
+     * <p>The port written into server.properties follows it, and a running server keeps its old one until it is
+     * restarted - the same rule every other setting of a running server follows here.
+     */
+    private void promoteAllocation(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                   HttpServletRequest request, int port) throws IOException, CoreException {
+        if (port == instance.port()) {
+            json(response, 200, allocationItem(instance, port, instance.portNotes(), true, request));
+            return;
+        }
+        Instance updated = core.update(instance.withPrimaryAllocation(port));
+        activity.record("server:allocation.primary", "Made port " + port + " the primary port of " + updated.name(),
+                actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
+        json(response, 200, allocationItem(updated, port, notesOf(updated, port), true, request));
+    }
+
+    /** Releases one of the extra ports. The primary one is refused: something has to face the world. */
+    private void deleteAllocation(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                  HttpServletRequest request, int port) throws IOException, CoreException {
+        if (port == instance.port()) {
+            fail(response, 400, "DisplayException", "You cannot delete the primary allocation for this server.");
+            return;
+        }
+        Instance updated = core.update(instance.withoutAllocation(port));
+        activity.record("server:allocation.delete", "Released port " + port + " from " + updated.name(),
+                actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
+        noContent(response);
     }
 
     /**
@@ -5272,32 +5453,14 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         String userScript = session
                 .map(who -> "<script>window.PterodactylUser = " + vueUser(who) + ";</script>")
                 .orElse("");
-        // Two additions to the interface, because the bundled client area has no screen for either: it can
-        // create nothing and delete nothing (both are the hosting administrator's job in Pterodactyl), and we
-        // are the host here. Both are dialogs in their own dialog, drawn where the decision is made:
-        //
-        //   - the create button sits on the list of servers, which is the screen that answers "what do I have"
-        //     and therefore "what am I missing". Floating over a console, a file browser or a server's settings
-        //     it would be an invitation to create a server while looking at a different one;
-        //   - the delete card sits on the server's own Settings screen, next to "Reinstall Server", because a
-        //     destructive action belongs where somebody is already editing that server.
-        String consoleId = serverIdInPath(path);
-        boolean administrator = !authArea && session.map(PanelTokens.Session::isAdmin).orElse(false);
-        String adminLinks = administrator && path.equals("/")
-                ? "<style>.hydra-link{position:fixed;right:1rem;bottom:1rem;z-index:50;"
-                        + "background:#2563eb;color:#fff;padding:.6rem 1rem;border-radius:.35rem;border:0;"
-                        + "font:600 .9rem 'IBM Plex Sans',system-ui,sans-serif;text-decoration:none;"
-                        + "cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.4)}"
-                        + ".hydra-link:hover{background:#1d4ed8}</style>"
-                        + "<button type=\"button\" class=\"hydra-link\" id=\"hydra-new-server\">+ New Server"
-                        + "</button>"
-                : "";
-        // Their dialog, their classes: see web/assets/hydra-modals.js. It is loaded on the two screens that
-        // open a dialog and nowhere else, so no page carries code it cannot use.
-        String modalsScript = administrator && (path.equals("/") || consoleId != null)
-                ? "<script defer src=\"/assets/hydra-modals.js?v=" + assets.versionOf("/assets/hydra-modals.js")
-                        + "\"></script>"
-                : "";
+        // Their dialog, their classes: see web/assets/hydra-modals.js. It travels with every page, because the
+        // interface is one document and any screen can turn into any other without loading a page: the button
+        // it draws belongs to the list of servers, the delete card to a server's settings, the invitation codes
+        // to the account section, and the script decides which of them belongs where by looking at the address.
+        // Loading it only on the screen a piece started on is what once left the create button floating over
+        // every server screen and the invitation codes never drawn at all.
+        String modalsScript = "<script defer src=\"/assets/hydra-modals.js?v="
+                + assets.versionOf("/assets/hydra-modals.js") + "\"></script>";
 
         JsonObject site = new JsonObject();
         site.addProperty("name", "HYDRA");
@@ -5316,7 +5479,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 .replace("{{BODY_CLASS}}", authArea ? "bg-neutral-900" : "bg-neutral-800")
                 .replace("{{CONTAINER}}", (authArea
                         ? "<div id=\"app\"></div>"
-                        : "<div id=\"modal-portal\"></div>\n        <div id=\"app\"></div>") + adminLinks
+                        : "<div id=\"modal-portal\"></div>\n        <div id=\"app\"></div>")
                         + modalsScript);
 
         response.setStatus(HttpServletResponse.SC_OK);

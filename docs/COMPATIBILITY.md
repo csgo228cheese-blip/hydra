@@ -1,6 +1,6 @@
 # What works, and what cannot
 
-HYDRA Core 1.1.5.
+HYDRA Core 1.1.7.
 
 The panel is **the Pterodactyl interface's own built assets**, served from inside the jar and fed by
 this core: console, power, live graphs, file manager, subusers with per-server permissions, startup

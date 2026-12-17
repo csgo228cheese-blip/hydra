@@ -31,6 +31,8 @@ public enum Permission {
     BACKUPS,
     /** Create, rotate and delete the MySQL databases this server may use. */
     DATABASES,
+    /** Assign, annotate, promote and release the ports this server may use. */
+    ALLOCATIONS,
     /** Create and edit scheduled tasks. */
     SCHEDULES,
     /** Grant or revoke other people's access to this server. */

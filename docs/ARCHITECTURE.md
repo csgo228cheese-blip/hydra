@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.5. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.7. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -198,7 +198,12 @@ The host publishes **one** game port, so exactly one process may own it: the pro
   A backend configuration the operator has already tuned is never overwritten - taking over a file
   someone edited is worse than leaving it as they left it.
 - An operator who bought extra ports declares them (`ownedPorts`); such a server may bind `0.0.0.0`
-  and be reached directly.
+  and be reached directly. That same list is the pool the Network screen assigns allocations from: a
+  server's primary port is `port`, its extras are `allocations`, an allocation is named by its port
+  (`id`), and promoting another port makes it the primary one and writes it into `server.properties`, so
+  the screen and the server never disagree. A port outside `ownedPorts` is never handed out - the host
+  does not map it, so it would be a promise nobody can keep - and the panel's own port and the
+  container's main port are never handed out either.
 
 ## 8. Non-goals for stage 1
 

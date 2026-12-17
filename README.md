@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.5.
+HYDRA Core 1.1.7.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -116,7 +116,9 @@ The host's environment supplies the port and the memory ceiling. Everything else
 - `owner` is the account the panel starts with. A stock password is never adopted; the core prints a
   generated one instead.
 - `ownedPorts` declares the extra ports an operator wants to hand out. The host's allocation is the
-  only one reachable from outside, so anything else has to be declared here.
+  only one reachable from outside, so anything else has to be declared here. The Network screen of any
+  server hands these out as allocations: the primary port plus as many extras as an operator assigns,
+  each with its own note, and the panel's own port and the container's main port are never handed out.
 - `email` is off by default and stays off unless you configure SMTP. With it off, an account is
   identified by its username and "forgot your password" is absent. With it on, an address becomes part
   of an account and a reset link is built from `panelUrl`, never from a request header.

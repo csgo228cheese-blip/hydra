@@ -231,39 +231,41 @@ class ServerDeletionTest {
         panel.loginAsOwner();
 
         HttpResponse<String> dashboard = panel.get("/");
-        assertTrue(dashboard.body().contains("id=\"hydra-new-server\""),
-                "the way in is on the list of servers, where somebody decides there should be another one");
         assertTrue(dashboard.body().contains("/assets/hydra-modals.js"),
-                "and the dialog that button opens comes with it");
-        assertFalse(dashboard.body().contains("hydra-delete-card"),
-                "nothing about deleting on a screen that is about no server in particular");
+                "the dialogs come with every page: the interface is one document, and any screen can become the"
+                        + " list or a server's settings without a page being loaded");
 
-        HttpResponse<String> settings = panel.get("/server/survival/settings");
-        assertTrue(settings.body().contains("/assets/hydra-modals.js"),
-                "on a server's own screen the delete dialog is available: " + settings.body().length() + " bytes");
-        assertFalse(settings.body().contains("hydra-new-server"),
-                "and the create button does not float over every screen: it belongs to the server list, not to"
-                        + " the console of a server somebody is already looking at");
-
-        // The console's own address is "/server/<id>": that is the route the interface's router has for it,
-        // and a screen that is only reached through the shell proves nothing about the shell.
-        for (String elsewhere : new String[]{"/account", "/server/survival", "/server/survival/files"}) {
-            assertFalse(panel.get(elsewhere).body().contains("hydra-new-server"),
-                    "no floating create button on " + elsewhere);
+        // No page carries the button in its markup. A button baked into the list's HTML stayed on screen after
+        // the interface re-rendered itself into a server - the create button floated over every screen.
+        for (String path : new String[]{"/", "/server/survival/settings", "/account", "/server/survival",
+                "/server/survival/files"}) {
+            assertFalse(panel.get(path).body().contains("hydra-new-server"),
+                    "no create button written into the markup of " + path);
         }
-        assertFalse(panel.get("/server/survival").body().contains("hydra-new-server"));
+        HttpResponse<String> script = panel.get("/assets/hydra-modals.js");
+        assertEquals(200, script.statusCode());
+        assertTrue(script.body().contains("id = 'hydra-new-server'"), "the script draws the button itself");
+        assertTrue(script.body().contains("window.location.pathname !== '/'"),
+                "and only while the address is the list of servers");
+
+        assertTrue(panel.get("/server/survival/settings").body().contains("/assets/hydra-modals.js"),
+                "on a server's own screen the delete dialog is available");
     }
 
     @Test
-    void theDialogsAreNotHandedToSomebodyWhoIsNotSignedIn(@TempDir Path root) throws Exception {
+    void theScriptIsOnTheSignInScreenForTheInvitationLinkAndNoPageBakesInTheButton(@TempDir Path root)
+            throws Exception {
         panel = start(root);
         panel.createServer("survival");
 
-        HttpResponse<String> dashboard = panel.get("/");
+        // The sign-in screen carries the script for the invitation link, which is how somebody with a code
+        // reaches the registration form; what every dialog behind it can do is decided by the API, and that is
+        // where a visitor is refused.
+        HttpResponse<String> login = panel.get("/auth/login");
+        assertEquals(200, login.statusCode(), login.body());
+        assertTrue(login.body().contains("/assets/hydra-modals.js"), "the invitation link travels with sign-in");
+        assertFalse(panel.get("/").body().contains("hydra-new-server"));
 
-        assertFalse(dashboard.body().contains("/assets/hydra-modals.js"),
-                "no dialog code for a visitor who cannot use it");
-        assertFalse(dashboard.body().contains("hydra-new-server"));
         HttpResponse<String> pointed = panel.get("/delete-server/survival");
         assertEquals(302, pointed.statusCode());
         assertEquals("/auth/login", pointed.headers().firstValue("Location").orElse(""),

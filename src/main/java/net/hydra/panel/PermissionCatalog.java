@@ -12,8 +12,8 @@ import net.hydra.core.Permission;
  *
  * <p>The interface renders its subuser dialog from the catalogue served at
  * {@code /api/client/permissions}: the groups we do not list simply do not appear. That is how the
- * screens we cannot honour - per-server databases, port allocations, SFTP - stay out of the
- * interface without patching the interface's code.
+ * screens we cannot honour - SFTP, for one - stay out of the interface without patching the
+ * interface's code.
  *
  * <p>Our model is deliberately coarser (ten permissions rather than forty keys). The mapping is
  * lossy in one direction on purpose: "start", "stop" and "restart" are one decision for us, and
@@ -56,6 +56,8 @@ public final class PermissionCatalog {
                     "backup.restore");
             case DATABASES -> Set.of("database.create", "database.read", "database.update", "database.delete",
                     "database.view_password");
+            case ALLOCATIONS -> Set.of("allocation.read", "allocation.create", "allocation.update",
+                    "allocation.delete");
             case SCHEDULES -> Set.of("schedule.create", "schedule.read", "schedule.update", "schedule.delete");
             case USERS -> Set.of("user.create", "user.read", "user.update", "user.delete");
             case ACTIVITY -> Set.of("activity.read");
@@ -96,6 +98,8 @@ public final class PermissionCatalog {
                 permissions.add(Permission.BACKUPS);
             } else if (clean.startsWith("database.")) {
                 permissions.add(Permission.DATABASES);
+            } else if (clean.startsWith("allocation.")) {
+                permissions.add(Permission.ALLOCATIONS);
             } else if (clean.startsWith("schedule.")) {
                 permissions.add(Permission.SCHEDULES);
             } else if (clean.startsWith("startup.")) {
@@ -162,6 +166,14 @@ public final class PermissionCatalog {
                         "delete", "Allows a user to remove a database instance from this server.",
                         "view_password", "Allows a user to view the password associated with a database instance"
                                 + " for this server.")));
+        groups.put("allocation", new Group(
+                "Permissions that control a user's access to the server's ports: which ones it may use, what they"
+                        + " are for, and which one faces the world.",
+                java.util.Map.of(
+                        "read", "Allows access to the server allocation management pages.",
+                        "create", "Allows a user to assign another of the container's ports to this server.",
+                        "update", "Allows user permission to make modifications to the server's allocations.",
+                        "delete", "Allows a user to release one of this server's extra ports.")));
         groups.put("startup", new Group(
                 "Permissions that control a user's ability to view this server's startup parameters.",
                 Map.of("read", "Allows a user to view the startup variables for a server.",
