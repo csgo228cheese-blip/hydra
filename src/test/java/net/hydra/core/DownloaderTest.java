@@ -251,6 +251,25 @@ class DownloaderTest {
         }
     }
 
+    /**
+     * A name that does not resolve is answered at once, not six times over.
+     *
+     * <p>It is the same answer every time, and a container whose resolver is broken needs to hear about it now
+     * rather than after forty-five seconds of pauses. The name here cannot resolve anywhere: {@code .invalid} is
+     * reserved for exactly this.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aNameThatDoesNotResolveIsNotAskedAgain(@TempDir Path dir) {
+        long began = System.currentTimeMillis();
+        IOException error = assertThrows(IOException.class, () -> new Downloader().download(
+                software("https://hydra-does-not-resolve.invalid/hydra.jar", "", Software.Checksum.NONE), dir));
+        long took = System.currentTimeMillis() - began;
+
+        assertTrue(took < 5_000L, "an unresolvable name is not worth another attempt: took " + took + " ms");
+        assertTrue(error.getMessage().contains("hydra-does-not-resolve.invalid"), error.getMessage());
+    }
+
     @Test
     void aDownloadThatDoesNotMatchIsDeletedAndRefused(@TempDir Path dir) {
         HttpServer server = null;

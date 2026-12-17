@@ -45,7 +45,15 @@ public final class ColouredConsole extends OutputStream {
                 if (!line.isEmpty() && line.charAt(line.length() - 1) == '\r') {
                     line = line.substring(0, line.length() - 1);
                 }
-                out.write((Ansi.coloured(line) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+                String text = Ansi.coloured(line);
+                // A line this core writes is finished: it always ends with the reset, so nothing that reads it
+                // afterwards inherits a colour - and a core that is relaying this console (the keeper a handover
+                // leaves behind, which is an older build than the one being read) recognises a finished line and
+                // leaves it exactly as it is instead of colouring it again by its own rules.
+                if (!text.endsWith(Ansi.RESET)) {
+                    text = text + Ansi.RESET;
+                }
+                out.write((text + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
             } else {
                 pending.write(value);
             }

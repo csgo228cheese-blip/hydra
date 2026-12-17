@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.4. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.5. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -119,8 +119,10 @@ Path safety rules (every one of them is enforced by a test):
   to the terminal a child of this core is given, never to its log. So the core colours what it reads back - a warning
   yellow, an error red, and nothing else - and leaves a line that already arrives coloured exactly as it was. Only a
   level carries a colour, in the shape a logger prints it (`[Server thread/WARN]:`), so everything else an operator
-  reads - a server's ordinary output and this core's own lines alike - stays exactly as it arrived. Starting that
-  server from the panel hands it back to the ordinary
+  reads - a server's ordinary output and this core's own lines alike - stays exactly as it arrived. Every line this
+  core writes ends with the colour reset, which marks it finished: a core relaying that console (the keeper a
+  handover leaves behind is an older build than the one being read) then leaves it alone instead of colouring it
+  again by its own rules. Starting that server from the panel hands it back to the ordinary
   engine, with its console on a pipe and its commands on RCON. Stopping one is asked over RCON when the server has
   it, and signalled - the whole process tree, because what a container records is often a launcher whose real JVM is
   its child - when it does not; the signal goes out at once rather than after the window, since a server nothing was

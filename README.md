@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.4.
+HYDRA Core 1.1.5.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.

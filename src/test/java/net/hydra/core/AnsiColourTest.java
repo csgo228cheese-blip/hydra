@@ -98,6 +98,25 @@ class AnsiColourTest {
     }
 
     /**
+     * A line this core writes is finished, so a core relaying it does not colour it a second time.
+     *
+     * <p>The keeper a handover leaves behind is an older build than the core it relays, and its own idea of what
+     * deserves a colour is applied to any line that arrives plain: that is how ordinary lines came back grey and
+     * green after an update. A finished line carries its reset, which is what makes a second pass leave it alone.
+     */
+    @Test
+    void aLineThisCoreWritesIsFinishedWithAReset() {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream stream = ColouredConsole.over(out);
+
+        stream.println("[hydra] version 1.1.4 is the newest release");
+        stream.flush();
+
+        assertEquals("[hydra] version 1.1.4 is the newest release" + Ansi.RESET + System.lineSeparator(),
+                out.toString(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
      * A line ending belongs to the line, not to the text: what the colour resets is the text.
      *
      * <p>A {@code println} on Windows hands the stream {@code text + "\r\n"} in one write, and a reset written

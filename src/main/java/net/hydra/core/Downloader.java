@@ -147,17 +147,22 @@ public final class Downloader {
                     // A shutdown, or an operator who removed the server, is not a broken link.
                     throw e;
                 }
+                if (unresolvable(e)) {
+                    // A name that does not resolve is not a link that will behave differently in three seconds:
+                    // asking again gives the same answer six times over, and the operator needs to hear it now.
+                    throw new IOException("the host in " + uri + " could not be resolved (" + describe(e) + ")", e);
+                }
                 broken = e;
             }
             if (attempt < attempts) {
                 long pause = Math.min(RETRY_PAUSE_CAP.toMillis(), RETRY_PAUSE.toMillis() * attempt);
                 System.out.println("[hydra] the transfer broke off after " + Files.size(target) + " bytes ("
-                        + broken.getMessage() + "); attempt " + (attempt + 1) + " of " + attempts
+                        + describe(broken) + "); attempt " + (attempt + 1) + " of " + attempts
                         + " asks for the rest in " + (pause / 1000) + " s");
                 Thread.sleep(pause);
             }
         }
-        throw new IOException(broken.getMessage() + " (it broke off " + attempts + " times; " + arrived
+        throw new IOException(describe(broken) + " (it broke off " + attempts + " times; " + arrived
                 + " bytes had arrived by then)", broken);
     }
 
@@ -283,6 +288,30 @@ public final class Downloader {
         watcher.setDaemon(true);
         watcher.start();
         return watcher;
+    }
+
+    /**
+     * Whether the failure is a name that does not resolve, which no amount of asking will change.
+     *
+     * <p>Every other transport failure is worth another try: a connection that timed out, a connection refused
+     * while the other end was restarting, a body that stopped half way. A name that resolves to nothing is the
+     * same answer every time, and a container whose resolver is broken needs to hear that instead of waiting:
+     * the client reports it as a connection failure whose cause is an unresolved address.
+     */
+    private static boolean unresolvable(Throwable failure) {
+        for (Throwable one = failure; one != null; one = one.getCause()) {
+            if (one instanceof java.net.UnknownHostException
+                    || one instanceof java.nio.channels.UnresolvedAddressException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** What a failure has to say for itself, which for a connection the JDK describes as nothing at all is its name. */
+    private static String describe(IOException failure) {
+        String message = failure.getMessage();
+        return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
     }
 
     /** Where a {@code bytes 0-99/100} answer says the piece starts, or -1 when it does not say. */
