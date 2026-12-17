@@ -116,6 +116,19 @@
 
   <build>
     <finalName>hydra-core</finalName>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <!-- The project's own licence travels inside the jar: MIT asks for its notice to accompany every copy, and
+           a jar is a copy. -->
+      <resource>
+        <directory>.</directory>
+        <includes>
+          <include>LICENSE</include>
+        </includes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
