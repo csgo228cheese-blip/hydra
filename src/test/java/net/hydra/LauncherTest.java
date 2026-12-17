@@ -276,6 +276,29 @@ class LauncherTest {
         assertTrue(!Launcher.NAME.isBlank());
     }
 
+    /**
+     * A stop the host asked for is not cut off by the panel closing underneath it.
+     *
+     * <p>The JVM ends when its last non-daemon thread does, and the panel's threads are the ones that hold it: the
+     * stop word closes the panel first, so the process was free to exit in the middle of asking the servers to
+     * stop - and a live deployment saw exactly that, the core printing "stopping every server, then ending" and
+     * ending the same second while every server was killed with the container. This runs that sequence in a real
+     * second JVM, because what is under test is when that JVM is allowed to end.
+     */
+    @Test
+    void aStopTheHostAskedForIsNotCutOffByThePanelClosing(@TempDir Path dir) throws Exception {
+        Path marker = dir.resolve("shutdown.txt");
+        Process probe = new ProcessBuilder(Launcher.javaExecutable().toString(), "-cp",
+                System.getProperty("java.class.path"), StopGuardProbe.class.getName(), marker.toString())
+                .redirectErrorStream(true)
+                .start();
+        assertTrue(probe.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "the probe did not end");
+
+        String written = Files.readString(marker);
+        assertTrue(written.contains("stopped"),
+                "the shutdown was cut off before it had finished: " + written.replace("\n", " | "));
+    }
+
     @Test
     void aSecondBootOfTheSameRootSeesTheSameServers(@TempDir Path dir) throws Exception {
         Core first = Core.withJavaExecutable(dir, net.hydra.core.CoreConfig.load(

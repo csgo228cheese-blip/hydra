@@ -27,6 +27,14 @@ public final class AdoptedRuntime implements ServerRuntime {
     /** How often the log file is read for new lines. */
     private static final long TAIL_INTERVAL_MILLIS = 1000L;
 
+    /**
+     * How long a server that ignored a `stop` it received is given after being signalled, before it is forced.
+     *
+     * <p>Short on purpose: it had the whole window of the grace above to save, and signalling it is already the
+     * last politeness left. A server that cannot be asked at all is not cut this short - it gets that window.
+     */
+    private static final Duration FORCED_WAIT = Duration.ofSeconds(10);
+
     /** How an RCON connection is opened, which the core knows and this class does not. */
     public interface RconFactory {
         Rcon open(Instance instance, Path directory) throws IOException;
@@ -44,6 +52,7 @@ public final class AdoptedRuntime implements ServerRuntime {
     private volatile ServerState state = ServerState.RUNNING;
     private volatile long position;
     private volatile boolean closed;
+    private volatile boolean released;
     private volatile Thread tail;
 
     private AdoptedRuntime(Instance instance, Path directory, long pid, long startedAtMillis,
@@ -188,25 +197,64 @@ public final class AdoptedRuntime implements ServerRuntime {
     }
 
     /**
-     * Stops the server the only way a process without its pipe can be asked nicely: RCON, then a signal.
+     * Stops the server the only way a process without its pipe can be asked: RCON, then a signal.
+     *
+     * <p>The window belongs to the server, whichever way it was asked. A server that answered over RCON saves and
+     * exits inside it. One that cannot be asked at all - no RCON, and the pipe went with the core that started it -
+     * is signalled at once, and the window is then the time its own shutdown hook is given to save: waiting first
+     * would be waiting for an answer nothing was ever asked for, which is a stop that visibly does nothing at all
+     * for ten minutes.
      */
     @Override
     public void stop(Duration grace) {
-        if (state != ServerState.RUNNING || !isAlive()) {
+        if (released || state != ServerState.RUNNING || !isAlive()) {
             return;
         }
         changeState(ServerState.STOPPING);
+        // The whole tree, captured while everything is still there: what a container records is often a launcher -
+        // a shell, or a shim that starts the real JVM as its child - and once it is signalled its children can no
+        // longer be found through it, while they are exactly what is left holding the port. A stop that watched the
+        // single recorded pid saw a launcher die, said "stopped" and left the server playing; only `kill` worked.
+        List<ProcessHandle> tree = treeOf(pid);
         boolean asked = false;
         try (Rcon rcon = rconFactory.open(instance, directory)) {
             rcon.command("stop");
             asked = true;
         } catch (IOException | RuntimeException e) {
             // No RCON: the signal below is the only way left, and it is said in the console.
-            console.append("[hydra] this server was taken over and has no RCON, so it is being signalled to stop"
-                    + " instead of being asked");
+            console.append("[hydra] this server was taken over and has no RCON, so it cannot be asked to stop;"
+                    + " it is being signalled instead");
         }
-        long deadline = System.currentTimeMillis() + Math.max(1_000L, grace.toMillis());
-        while (isAlive() && System.currentTimeMillis() < deadline) {
+        if (!asked) {
+            // Nothing was asked, so nothing is coming: the signal is the request now, and the window below is the
+            // time the save it starts is given.
+            tree.forEach(ProcessHandle::destroy);
+            console.append("[hydra] asked " + tree.size() + " process(es) to stop");
+        }
+        if (awaitGone(tree, System.currentTimeMillis() + Math.max(1_000L, grace.toMillis()))) {
+            console.append(asked ? "[hydra] server stopped" : "[hydra] server stopped by signal");
+            changeState(ServerState.OFFLINE);
+            PidFile.delete(directory);
+            return;
+        }
+        if (asked) {
+            // It was asked, over RCON, and did not answer inside its window. A signal is the last request, and the
+            // little patience left is for a process that is already on its way down under it.
+            tree.forEach(ProcessHandle::destroy);
+            console.append("[hydra] asked " + tree.size() + " process(es) to stop");
+            awaitGone(tree, System.currentTimeMillis() + FORCED_WAIT.toMillis());
+        }
+        killTree(tree);
+    }
+
+    /**
+     * Waits for every process of the tree to be gone, and answers whether it is.
+     *
+     * <p>An interrupt ends the wait and is passed on, because a stop that was itself interrupted still has to
+     * finish the job rather than leave the server half-asked.
+     */
+    private static boolean awaitGone(List<ProcessHandle> tree, long deadline) {
+        while (anyAlive(tree) && System.currentTimeMillis() < deadline) {
             try {
                 Thread.sleep(200L);
             } catch (InterruptedException e) {
@@ -214,35 +262,14 @@ public final class AdoptedRuntime implements ServerRuntime {
                 break;
             }
         }
-        if (isAlive()) {
-            // The whole tree, captured before anything is signalled: what a container records is often a launcher -
-            // a shell, or a shim that starts the real JVM as its child - and a signal to that one process leaves the
-            // server running under a parent that is gone. That is how a stop ended with the panel believing a server
-            // was offline while it was still playing, and why only `kill` worked.
-            java.util.List<ProcessHandle> tree = treeOf(pid);
-            tree.forEach(ProcessHandle::destroy);
-            console.append("[hydra] asked " + tree.size() + " process(es) to stop");
-            long hardDeadline = System.currentTimeMillis() + 10_000L;
-            while (System.currentTimeMillis() < hardDeadline && anyAlive(tree)) {
-                try {
-                    Thread.sleep(200L);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            if (anyAlive(tree)) {
-                killTree(tree);
-                return;
-            }
-        }
-        console.append(asked ? "[hydra] server stopped" : "[hydra] server stopped by signal");
-        changeState(ServerState.OFFLINE);
-        PidFile.delete(directory);
+        return !anyAlive(tree);
     }
 
     @Override
     public void kill() {
+        if (released) {
+            return;
+        }
         killTree(treeOf(pid));
     }
 
@@ -297,12 +324,12 @@ public final class AdoptedRuntime implements ServerRuntime {
     }
 
     /**
-     * Not this core's to end: it was started by the core this one replaced, and it has to survive this one
-     * being ended or replaced in turn.
+     * The core this one replaced is handing this server on to a newer one: it belongs to that core now, and a
+     * stop or a close from here must not reach it.
      */
     @Override
-    public boolean startedByThisCore() {
-        return false;
+    public void release() {
+        released = true;
     }
 
     private void changeState(ServerState next) {

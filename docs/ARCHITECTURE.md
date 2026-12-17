@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.0.5. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.3. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -119,11 +119,19 @@ Path safety rules (every one of them is enforced by a test):
   to the terminal a child of this core is given, never to its log. So the core colours what it reads back - red for
   an error, yellow for a warning, green for something finished, grey for its own lines - and leaves a line that
   already arrives coloured exactly as it was. Starting that server from the panel hands it back to the ordinary
-  engine, with its console on a pipe and its commands on RCON.
+  engine, with its console on a pipe and its commands on RCON. Stopping one is asked over RCON when the server has
+  it, and signalled - the whole process tree, because what a container records is often a launcher whose real JVM is
+  its child - when it does not; the signal goes out at once rather than after the window, since a server nothing was
+  ever asked has nothing on its way to wait for.
 - The same is true one level up. The core itself is asked to stop the way the host asks any server - a
   `stop` line on *its own* stdin (the egg's `process_configuration.stop`), or a signal - and it then asks
-  every server it started to stop before it ends. Nothing it started is SIGKILLed on a normal stop, and a
-  server taken over from a previous core is left running, because it is not this core's to end.
+  every server it holds to stop before it ends: the ones it started *and* the ones it took over, because they
+  run inside this container and the container ends with it, so being asked first is the only thing between them
+  and a SIGKILL in the middle of a save. A server handed on to a newer core has been `released` by then, and a
+  stop on a released runtime does nothing at all. The shutdown also holds the process open for as long as it
+  runs: the panel's threads are what normally keep this JVM alive and the panel is closed first, so a stop left
+  on the console thread alone - a daemon - was cut off in the middle, and every server was killed with the
+  container instead of being asked.
 - Crash restart: bounded exponential backoff, counter reset only after a stable uptime.
   A crash loop must not become a fork bomb.
 - Every running server leaves `.running_pid` in its own directory and removes it when it exits.
@@ -233,6 +241,12 @@ child of that process. So a core update is a **handover**, not a restart:
    them) and does nothing else. Its main thread would otherwise return the moment Jetty stops, which
    would end the process and take the container with it - hence the keeper thread, which is the whole
    reason the handover can be hot at all.
+
+The keeper is also what keeps the host's console working. The container's standard input stays with the process
+the host started, and a successor is spawned with a pipe of its own that nothing would ever write to - so the
+keeper forwards every line it reads to the core that runs the servers (a `stop` included, which must stop them
+rather than end the keeper underneath them), and ends the container when that core ends: a keeper with nothing
+behind it is a container the host still counts as serving while no panel answers.
 
 Nothing about that needs a jar dropped in by hand any more. The core asks GitHub for its own newest release
 (`docs/API.md`), and an operator updates it from the hosting panel's console:

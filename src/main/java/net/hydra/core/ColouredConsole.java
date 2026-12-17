@@ -38,6 +38,12 @@ public final class ColouredConsole extends OutputStream {
             if (value == '\n') {
                 String line = pending.toString(StandardCharsets.UTF_8);
                 pending.reset();
+                // The '\r' of a Windows line ending belongs to the ending, not to the text: left in, the colour
+                // reset would be written after a carriage return, at the start of the line, instead of at the end
+                // of what it colours.
+                if (!line.isEmpty() && line.charAt(line.length() - 1) == '\r') {
+                    line = line.substring(0, line.length() - 1);
+                }
                 out.write((Ansi.coloured(line) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
             } else {
                 pending.write(value);

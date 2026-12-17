@@ -81,4 +81,22 @@ class AnsiColourTest {
         assertTrue(written.contains("Игрок Утюг"), "a name survives the colouring: " + written);
         assertTrue(written.contains(Ansi.RESET), written);
     }
+
+    /**
+     * A line ending belongs to the line, not to the text: what the colour resets is the text.
+     *
+     * <p>A {@code println} on Windows hands the stream {@code text + "\r\n"} in one write, and a reset written
+     * after that carriage return lands at the beginning of the line it was meant to end.
+     */
+    @Test
+    void aLineEndingIsNotPartOfTheColouredText() {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream stream = ColouredConsole.over(out);
+
+        stream.println("[hydra] the install failed");
+        stream.flush();
+
+        assertEquals(Ansi.RED + "[hydra] the install failed" + Ansi.RESET + System.lineSeparator(),
+                out.toString(java.nio.charset.StandardCharsets.UTF_8));
+    }
 }

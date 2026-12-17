@@ -65,16 +65,6 @@ public interface ServerRuntime extends AutoCloseable {
     void addStateListener(Consumer<ServerState> listener);
 
     /**
-     * Whether this core is the one that started the server, and therefore whether ending the core stops it.
-     *
-     * <p>False for a server taken over from a previous core: that server is not ours to end, which is the
-     * whole point of the takeover.
-     */
-    default boolean startedByThisCore() {
-        return true;
-    }
-
-    /**
      * Lets go of a server without touching it.
      *
      * <p>Used when the core itself is being replaced: the process belongs to the new core from here on, and a

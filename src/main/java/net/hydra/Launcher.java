@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.2";
+    public static final String VERSION = "1.1.3";
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -95,7 +95,10 @@ public final class Launcher {
             }
         };
         Runtime.getRuntime().addShutdownHook(new Thread(shutdown, "hydra-shutdown"));
-        bootRef.get().panel().onCoreUpdate(updaterFor(bootRef, root));
+        // One console for the life of the container: this process reads the host's standard input, and after a
+        // handover it hands every line to the core that took the servers over rather than answering "not mine".
+        Successor successor = new Successor();
+        bootRef.get().panel().onCoreUpdate(updaterFor(bootRef, root, successor));
         try {
             bootRef.get().panel().start();
         } catch (Exception e) {
@@ -134,7 +137,8 @@ public final class Launcher {
         }
         int intervalMinutes = updateInterval(root, System.getenv());
         if (intervalMinutes > 0) {
-            Thread interval = new Thread(() -> checkEvery(bootRef, root, intervalMinutes), "hydra-update-interval");
+            Thread interval = new Thread(() -> checkEvery(bootRef, root, intervalMinutes, successor),
+                    "hydra-update-interval");
             interval.setDaemon(true);
             interval.start();
         }
@@ -152,7 +156,7 @@ public final class Launcher {
                     return;
                 }
                 System.out.println("[hydra] automatic updating is on; checking for a newer release");
-                if (!updateNow(held.updates(), root, updaterFor(bootRef, root),
+                if (!updateNow(held.updates(), root, updaterFor(bootRef, root, successor),
                         line -> System.out.println("[hydra] " + line))) {
                     System.out.println("[hydra] nothing was updated; this core keeps running as it is");
                 }
@@ -160,10 +164,41 @@ public final class Launcher {
             auto.setDaemon(true);
             auto.start();
         }
-        watchConsole(shutdown, command -> handleConsoleCommand(command, root,
+        watchConsole(holdingTheProcessOpen(shutdown), command -> handleConsoleCommand(command, root,
                 () -> bootRef.get() == null ? null : bootRef.get().updates(),
-                () -> updaterFor(bootRef, root)));
+                () -> updaterFor(bootRef, root, successor)), successor);
         bootRef.get().panel().join();
+    }
+
+    /**
+     * A shutdown that cannot be cut off by the panel closing underneath it.
+     *
+     * <p>The JVM ends when its last non-daemon thread does, and the threads that hold it are the panel's: a stop
+     * word arrives, {@code Boot.close()} closes the panel first, and the process was then free to disappear in the
+     * middle of the work that follows - asking every server to stop. An operator saw exactly that: the core printed
+     * "stopping every server, then ending" and ended the same second, leaving every server to be killed with the
+     * container instead, which is a world cut off in the middle of a save. So a non-daemon thread is held for
+     * exactly as long as the shutdown runs. Nothing else about the process changes: a stop still ends it, through
+     * System.exit, and a panel that dies on its own still takes the process with it.
+     */
+    static Runnable holdingTheProcessOpen(Runnable shutdown) {
+        return () -> {
+            java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+            Thread guard = new Thread(() -> {
+                try {
+                    finished.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "hydra-stop-guard");
+            guard.setDaemon(false);
+            guard.start();
+            try {
+                shutdown.run();
+            } finally {
+                finished.countDown();
+            }
+        };
     }
 
     /**
@@ -342,7 +377,8 @@ public final class Launcher {
      * <p>Off unless the configuration asks for it: an unattended update costs a few seconds of panel time, and that
      * is a decision an operator makes, not one this core makes for them.
      */
-    private static void checkEvery(java.util.concurrent.atomic.AtomicReference<Boot> live, Path root, int minutes) {
+    private static void checkEvery(java.util.concurrent.atomic.AtomicReference<Boot> live, Path root, int minutes,
+                                   Successor successor) {
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 Thread.sleep(java.time.Duration.ofMinutes(Math.max(1, minutes)).toMillis());
@@ -355,7 +391,7 @@ public final class Launcher {
                 continue;
             }
             System.out.println("[hydra] checking for a newer release, as configured, every " + minutes + " minutes");
-            boolean updated = updateNow(boot.updates(), root, updaterFor(live, root),
+            boolean updated = updateNow(boot.updates(), root, updaterFor(live, root, successor),
                     line -> System.out.println("[hydra] " + line));
             if (updated) {
                 // The handover has happened: the new core owns the panel, and this thread has nothing left to do.
@@ -400,11 +436,12 @@ public final class Launcher {
      * process that will never end, and refuses every further attempt with "another power action is currently
      * being processed" - the hosting panel's Stop then only appears to work after a kill.
      */
-    private static void watchConsole(Runnable shutdown, java.util.function.Consumer<String> commands) {
+    private static void watchConsole(Runnable shutdown, java.util.function.Consumer<String> commands,
+                                     Successor successor) {
         Thread worker = new Thread(() -> {
             try (java.io.BufferedReader console = new java.io.BufferedReader(
                     new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))) {
-                watchForStopCommand(console, shutdown, () -> System.exit(0), commands);
+                watchForStopCommand(console, shutdown, () -> System.exit(0), commands, successor);
             } catch (IOException e) {
                 // Standard input ended with the container: there is nothing left to read and nothing to do.
             }
@@ -434,9 +471,29 @@ public final class Launcher {
      */
     static void watchForStopCommand(java.io.BufferedReader input, Runnable shutdown, Runnable exit,
                                     java.util.function.Consumer<String> commands) throws IOException {
+        watchForStopCommand(input, shutdown, exit, commands, new Successor());
+    }
+
+    /**
+     * The same, on a core that may have handed its servers over to another one.
+     *
+     * <p>Once that has happened the console belongs to the core that runs the servers: every line - including a
+     * stop word, which must stop them rather than end this keeper underneath them - is written to the successor.
+     * Nothing is handled here, because nothing here owns anything any more.
+     */
+    static void watchForStopCommand(java.io.BufferedReader input, Runnable shutdown, Runnable exit,
+                                    java.util.function.Consumer<String> commands, Successor successor)
+            throws IOException {
         String line;
         while ((line = input.readLine()) != null) {
             String command = line.trim();
+            if (command.isEmpty()) {
+                continue;
+            }
+            if (successor.handedOver()) {
+                successor.forward(command);
+                continue;
+            }
             if (STOP_COMMANDS.contains(command.toLowerCase(java.util.Locale.ROOT))) {
                 System.out.println("[hydra] the host asked this core to stop: stopping every server, then ending");
                 System.out.flush();
@@ -448,14 +505,79 @@ public final class Launcher {
                 }
                 return;
             }
-            if (!command.isEmpty()) {
-                commands.accept(command);
-            }
+            commands.accept(command);
         }
     }
 
     /** The stop command an egg sends, plus the everyday ways an operator types the same thing. */
     private static final java.util.Set<String> STOP_COMMANDS = java.util.Set.of("stop", "end", "exit", "quit");
+
+    /**
+     * The core that took this one's place, and the console this process forwards to it.
+     *
+     * <p>The container's standard input belongs to the process the host started - the one this core is, and then
+     * the keeper it becomes - so a successor spawned by a handover gets a pipe of its own that nobody would ever
+     * write to. It answered everything on its own console only after a restart, which is what an operator hit:
+     * `update` typed after an update told them the commands "go to the core that runs them now", and there was no
+     * way to reach that core at all. So the console this process reads is handed on, line by line, exactly as if
+     * it had been typed into the core that now owns the servers.
+     */
+    static final class Successor {
+
+        private final java.util.concurrent.atomic.AtomicReference<Process> process =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        /** The handover is complete: from here the console belongs to the core that took the servers over. */
+        void tookOver(Process started) {
+            process.set(started);
+        }
+
+        boolean handedOver() {
+            return process.get() != null;
+        }
+
+        /** One line off the host's console, written to the core that runs the servers now. */
+        void forward(String line) {
+            Process current = process.get();
+            if (current == null) {
+                return;
+            }
+            try {
+                java.io.OutputStream in = current.getOutputStream();
+                in.write((line + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                in.flush();
+            } catch (IOException e) {
+                System.out.println("[hydra] the core that runs the servers could not be reached (" + e.getMessage()
+                        + "); it may have ended");
+            }
+        }
+    }
+
+    /**
+     * Ends this container when the core that took the panel over ends.
+     *
+     * <p>A keeper exists to keep the container alive for its successor and for nothing else: once the successor is
+     * gone there is no panel and no servers, and a container the host still counts as serving - because its main
+     * process is alive - is worse than one that ends and is restarted by the host's own policy.
+     */
+    static void endWhenSuccessorEnds(Process successor, Runnable end) {
+        Thread watcher = new Thread(() -> {
+            try {
+                successor.waitFor();
+                // A moment for the successor's last lines to reach the console this process is still pumping:
+                // "the host asked this core to stop" is exactly what an operator is looking for afterwards.
+                Thread.sleep(500L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            System.out.println("[hydra] the core that took the panel over has ended; this container ends with it");
+            System.out.flush();
+            end.run();
+        }, "hydra-successor-watch");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
 
     /**
      * Replacing this core with another jar, while the Minecraft servers keep running.
@@ -468,6 +590,12 @@ public final class Launcher {
      */
     public static PanelServlet.CoreUpdater updaterFor(java.util.concurrent.atomic.AtomicReference<Boot> live,
                                                       Path root) {
+        return updaterFor(live, root, new Successor());
+    }
+
+    /** The same, telling the caller who took the panel over, so its console can follow. */
+    public static PanelServlet.CoreUpdater updaterFor(java.util.concurrent.atomic.AtomicReference<Boot> live,
+                                                      Path root, Successor successor) {
         return new PanelServlet.CoreUpdater() {
 
             @Override
@@ -597,14 +725,16 @@ public final class Launcher {
             }
             command.add("-jar");
             command.add(jar.toString());
+            java.util.concurrent.atomic.AtomicReference<Process> started = new java.util.concurrent.atomic.AtomicReference<>();
             net.hydra.core.HotUpdate.Spawner spawner = (spawnCommand, directory, takeToken) -> {
                 ProcessBuilder builder = new ProcessBuilder(spawnCommand)
                         .directory(directory.toFile())
                         .redirectErrorStream(true);
                 builder.environment().put(net.hydra.core.HotUpdate.TAKEOVER_KEY, takeToken);
-                Process started = builder.start();
+                Process spawned = builder.start();
+                started.set(spawned);
                 Thread pump = new Thread(() -> {
-                    try (var in = started.getInputStream()) {
+                    try (var in = spawned.getInputStream()) {
                         in.transferTo(System.out);
                     } catch (IOException ignored) {
                         // The successor's output ends when the successor does.
@@ -612,7 +742,7 @@ public final class Launcher {
                 }, "hydra-successor-console");
                 pump.setDaemon(true);
                 pump.start();
-                return started;
+                return spawned;
             };
             net.hydra.core.HotUpdate.Outcome outcome = net.hydra.core.HotUpdate.takeOver(command, root, token,
                     spawner, () -> {
@@ -624,6 +754,14 @@ public final class Launcher {
                     }, log);
             if (outcome.success()) {
                 boot.core().releaseForHandover();
+                // The console follows the servers: this process owns the container's standard input, so from here
+                // every line the host writes is handed to the core that actually runs them, and this container ends
+                // when that core does.
+                Process child = started.get();
+                if (child != null) {
+                    successor.tookOver(child);
+                    endWhenSuccessorEnds(child, () -> System.exit(0));
+                }
                 // Everything this process was is now the successor's: let go of it, so that a keeper costs a
                 // quiet JVM rather than a whole panel. Without this the graph stays reachable from here for ever
                 // and the heap it occupies can never be collected.
@@ -841,7 +979,7 @@ public final class Launcher {
                 .map(net.hydra.core.Instance::id).toList();
         banner.add("  autostart      : " + (marked.isEmpty()
                 ? "no server is marked to start with the core"
-                : "starting " + String.join(", ", marked) + " now"));
+                : "marked to start with the core: " + String.join(", ", marked)));
         // A server that is already running belongs to whoever started it; taking it over here, before
         // autostart, is what makes a core update invisible to the people playing on one.
         List<String> adopted = core.adoptRunning();

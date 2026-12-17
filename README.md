@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.0.5.
+HYDRA Core 1.1.3.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -221,7 +221,8 @@ is refused while the panel is still there to say so. Then the panel releases its
 binds the same port, and it takes every running server over through the pid file each one leaves
 behind. Its console is read from the log file the server writes anyway, and its commands go over RCON,
 so a player never sees the update. The old process stays resident as the container's keeper, because
-the container dies with it.
+the container dies with it, and it hands the console on: every line typed into the hosting panel goes to
+the core that actually runs the servers, and the container ends when that core does.
 
 ## Updates from GitHub
 
@@ -229,7 +230,7 @@ The core knows where it is published and can say whether a newer release exists.
 API once at startup, in the background, and prints a single line:
 
 ```
-[hydra] version 1.0.5 is running; v1.1.0 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.0
+[hydra] version 1.1.2 is running; v1.1.3 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.3
 ```
 
 The same answer is on the API, and installing that release is the handover above with the download done
@@ -245,7 +246,9 @@ curl -X POST http://<node>:<port>/api/client/system/updates \
 ```
 
 The jar is downloaded from the release and checked against the digest GitHub publishes for that file, so a
-download that arrives short or altered is refused before it can become the process the container runs.
+download that arrives short or altered is refused before it can become the process the container runs. A
+transfer that breaks off is picked up where it stopped, up to a few times, because a container's link can be
+slow enough that ten megabytes take an hour and one dropped connection should not lose all of it.
 Both calls are for administrators, and the result of a check is remembered for ten minutes rather than
 asked again on every page. Nothing about the panel depends on any of it: a core that cannot reach GitHub
 says why and carries on serving.
@@ -258,7 +261,8 @@ is that jar. The version a core reports is `Launcher.VERSION`, and the repositor
 
 An operator who is already watching the container does not need a browser and an API key. The core reads
 its own standard input, which is the console the hosting panel shows, and understands three commands
-besides the words that stop it:
+besides the words that stop it (and after a core update, the keeper that holds the container passes those
+lines on to the core that runs the servers):
 
 ```
 update            checks the published releases and, when one is newer, installs it and restarts the core

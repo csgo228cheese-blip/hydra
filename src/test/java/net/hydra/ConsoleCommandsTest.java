@@ -179,4 +179,67 @@ class ConsoleCommandsTest {
         assertEquals(List.of("shutdown", "exit"), calls, "a stop word still ends the core");
         assertEquals(List.of("update"), commands, "and everything else goes to the command handler");
     }
+
+    /**
+     * After a handover the host's console belongs to the core that runs the servers.
+     *
+     * <p>This core becomes a keeper that owns the container's standard input, and the successor it started got a
+     * pipe of its own that nothing would ever write to. So a live deployment typed `update` after an update and
+     * was told the commands "go to the core that runs them now" - with no way to reach that core short of
+     * restarting the container, which stops every server.
+     */
+    @Test
+    void afterAHandoverTheConsoleGoesToTheCoreThatRunsTheServers(@TempDir Path dir) throws Exception {
+        // A stand-in for the core that took the panel over: it answers what arrives on its own standard input.
+        Process successor = new ProcessBuilder(javaExecutable(), "-cp", System.getProperty("java.class.path"),
+                net.hydra.testing.TestProcess.class.getName(), "echo")
+                .redirectErrorStream(true)
+                .start();
+        try (BufferedReader fromSuccessor = new BufferedReader(
+                new java.io.InputStreamReader(successor.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            assertEquals("READY", fromSuccessor.readLine());
+
+            Launcher.Successor handedOver = new Launcher.Successor();
+            handedOver.tookOver(successor);
+            List<String> calls = new ArrayList<>();
+            List<String> commands = new ArrayList<>();
+
+            Launcher.watchForStopCommand(new BufferedReader(new StringReader("update\nstop\n")),
+                    () -> calls.add("shutdown"), () -> calls.add("exit"), commands::add, handedOver);
+
+            assertEquals(List.of(), calls, "a keeper must not end itself: the servers are not its to stop");
+            assertEquals(List.of(), commands, "nothing is handled here any more");
+            assertEquals("GOT update", fromSuccessor.readLine(), "the line goes to the core that runs the servers");
+            assertEquals("STOPPING", fromSuccessor.readLine(), "and a stop word reaches it too, not the keeper");
+        } finally {
+            successor.destroyForcibly();
+        }
+    }
+
+    /**
+     * The keeper ends its container when the core it handed the servers to ends.
+     *
+     * <p>Its only job is to keep the container alive for that core. Left alive with nothing behind it, the host
+     * still counts the container as serving while no panel and no server answers.
+     */
+    @Test
+    void theKeeperEndsTheContainerWhenTheCoreThatRunsTheServersEnds(@TempDir Path dir) throws Exception {
+        Process successor = new ProcessBuilder(javaExecutable(), "-cp", System.getProperty("java.class.path"),
+                net.hydra.testing.TestProcess.class.getName(), "echo")
+                .redirectErrorStream(true)
+                .start();
+        List<String> ended = new ArrayList<>();
+        Launcher.endWhenSuccessorEnds(successor, () -> ended.add("end"));
+
+        successor.destroyForcibly();
+        for (int i = 0; i < 100 && ended.isEmpty(); i++) {
+            Thread.sleep(100);
+        }
+        assertEquals(List.of("end"), ended, "a container with no core behind it must end");
+    }
+
+    private static String javaExecutable() {
+        return System.getProperty("java.home") + (System.getProperty("os.name").toLowerCase().contains("win")
+                ? "\\bin\\java.exe" : "/bin/java");
+    }
 }

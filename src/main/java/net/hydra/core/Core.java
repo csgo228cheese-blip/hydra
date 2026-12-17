@@ -1026,15 +1026,17 @@ public final class Core implements AutoCloseable {
         java.util.List<ServerRuntime> mine = List.copyOf(runtimes.values());
         // Ended together, not one after another. A save is the long part of a stop, and the host's window
         // belongs to all of the servers at once: three servers stopped in turn could take three times as long
-        // as the container is allowed to live. A server taken over from a previous core is not ours to end,
-        // and is left running - that is the whole point of the takeover.
+        // as the container is allowed to live. A server taken over from a previous core is stopped too - it runs
+        // inside this container, so the container ending ends it either way, and a SIGKILL in the middle of a
+        // save is damage a panel should not cause. One that was handed on to a newer core has been released, and
+        // a stop on a released runtime does nothing.
         java.util.concurrent.atomic.AtomicReference<RuntimeException> failure =
                 new java.util.concurrent.atomic.AtomicReference<>();
         List<Thread> enders = new java.util.ArrayList<>();
         for (ServerRuntime runtime : mine) {
             Thread ender = new Thread(() -> {
                 try {
-                    if (runtime.startedByThisCore() && runtime.state() != ServerState.OFFLINE) {
+                    if (runtime.state() != ServerState.OFFLINE) {
                         // Asked, not killed: a world that is SIGKILLed mid-write is damage a hosting panel must
                         // not cause, and the host's own Stop is meant to be the graceful one.
                         runtime.stop(SHUTDOWN_GRACE);

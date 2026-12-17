@@ -465,7 +465,7 @@ public record CoreConfig(
      * Why the previous core's credentials were not taken over, when they were not.
      *
      * <p>The one thing an operator must not have to guess: their old username and password no longer work,
-     * and the console has to say so, name the reason, and point at the password it printed instead. Silence
+     * and the console has to say so, name the reason, and point at the account it printed instead. Silence
      * here is a person staring at "these credentials do not match our records" with no way forward.
      */
     public static Optional<String> legacyRejection(Path legacyConfigFile) {
@@ -485,7 +485,7 @@ public record CoreConfig(
                     : "it is shorter than " + MIN_LEGACY_PASSWORD_LENGTH + " characters";
             return Optional.of("the previous " + LEGACY_CONFIG_FILE_NAME + " signs in as <" + user
                     + "> with <" + password + ">, and it was refused here because " + reason
-                    + "; the owner account and its password are printed below instead");
+                    + "; the account to sign in with is the one on the owner line above");
         } catch (IOException | RuntimeException e) {
             return Optional.empty();
         }

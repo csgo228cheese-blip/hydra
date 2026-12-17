@@ -128,6 +128,73 @@ class HotUpdateTest {
         }
     }
 
+    /**
+     * A taken-over server that has no RCON is signalled at once, not after the window a server that answered is
+     * given.
+     *
+     * <p>Without RCON there is no pipe and nothing to ask, so waiting is waiting for an answer nobody requested:
+     * a stop typed into the hosting console then does nothing at all for ten minutes, which is what a live
+     * deployment hit. The window still belongs to the save the signal starts - that is why the grace is ten
+     * minutes rather than ten seconds - so this pins only that the signal is not held back until the window ends.
+     */
+    @Test
+    void stoppingATakenOverServerWithoutRconSignalsItInsteadOfWaitingOutTheWindow(@TempDir Path directory)
+            throws Exception {
+        Process child = javaSleep(600_000L);
+        try {
+            Files.createDirectories(directory.resolve("logs"));
+            PidFile.write(directory, child.pid());
+            Instance instance = Instance.server("survival", 25566);
+            AdoptedRuntime runtime = AdoptedRuntime.attach(instance, directory, (inst, dir) -> {
+                throw new IOException("no RCON was enabled for this server");
+            }).orElseThrow();
+
+            long began = System.currentTimeMillis();
+            // Twenty seconds stands in for the ten minutes the core gives a server that was actually asked.
+            runtime.stop(Duration.ofSeconds(20));
+            long took = System.currentTimeMillis() - began;
+
+            assertTrue(took < 8_000L,
+                    "nothing was asked, so the signal must not wait for the window: took " + took + " ms");
+            assertTrue(child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "the signalled process must be gone");
+            assertEquals(ServerState.OFFLINE, runtime.state());
+            assertTrue(PidFile.read(directory).isEmpty(), "a stopped server must not be adopted again");
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /**
+     * Ending the core stops the servers it took over as well.
+     *
+     * <p>They run inside this container, so the container ending ends them either way - the only question is
+     * whether they are asked first or SIGKILLed. A world cut off in the middle of a save is damage, so they are
+     * asked. A server that was handed on to a newer core has been released by then, and a stop on a released
+     * runtime does nothing at all.
+     */
+    @Test
+    void endingTheCoreStopsEvenTheServerItTookOver(@TempDir Path root) throws Exception {
+        Process child = javaSleep(600_000L);
+        Core core = Core.withJavaExecutable(root, CoreConfig.load(root.resolve(CoreConfig.CONFIG_FILE_NAME),
+                java.util.Map.of()), Path.of(javaExecutable()));
+        try {
+            core.create(Instance.server("survival", 25566));
+            Path directory = core.instanceDirectory("survival");
+            Files.createDirectories(directory);
+            PidFile.write(directory, child.pid());
+            assertEquals(1, core.adoptRunning().size(), "the running server is the one that gets adopted");
+
+            core.close();
+
+            assertTrue(child.waitFor(15, java.util.concurrent.TimeUnit.SECONDS),
+                    "a server inside a container that is ending must be asked to stop, not killed with it");
+        } finally {
+            core.close();
+            child.destroyForcibly();
+        }
+    }
+
     @Test
     void aStalePidFileIsCleanedUpRatherThanAdopted(@TempDir Path directory) throws Exception {
         PidFile.write(directory, 999_999_999L);

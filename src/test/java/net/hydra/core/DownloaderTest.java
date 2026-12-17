@@ -1,5 +1,6 @@
 package net.hydra.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -101,6 +102,102 @@ class DownloaderTest {
             assertEquals("paper.jar", installed.getFileName().toString());
             assertEquals("this stands in for a server jar", Files.readString(installed));
             assertNoPartialFilesIn(dir);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * A transfer the link broke off is picked up where it stopped instead of starting over.
+     *
+     * <p>A release is ten megabytes, and a container's link can be slow enough for that to take an hour: losing
+     * every byte of it because the connection dropped is what a live deployment hit, where the same command
+     * failed and then succeeded, with the whole file downloaded twice.
+     */
+    @Test
+    void aTransferThatBreaksOffIsPickedUpWhereItStopped(@TempDir Path dir) throws Exception {
+        byte[] body = new byte[128 * 1024];
+        new java.util.Random(7L).nextBytes(body);
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jar", exchange -> {
+            int attempt = requests.incrementAndGet();
+            String range = exchange.getRequestHeaders().getFirst("Range");
+            long from = 0L;
+            if (range != null && range.startsWith("bytes=")) {
+                from = Long.parseLong(range.substring("bytes=".length()).split("-")[0]);
+            }
+            try {
+                if (attempt == 1) {
+                    // Half the length promised, half of it sent, and the connection closed: a broken transfer.
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body, 0, body.length / 2);
+                    exchange.close();
+                    return;
+                }
+                exchange.getResponseHeaders().add("Content-Range",
+                        "bytes " + from + "-" + (body.length - 1) + "/" + body.length);
+                exchange.sendResponseHeaders(206, body.length - from);
+                exchange.getResponseBody().write(body, (int) from, (int) (body.length - from));
+                exchange.close();
+            } catch (IOException ignored) {
+                // The client can hang up first; what it kept is what this test is about.
+            }
+        });
+        server.start();
+        try {
+            Path installed = new Downloader().download(
+                    software("http://127.0.0.1:" + server.getAddress().getPort() + "/jar", sha256Of(body),
+                            Software.Checksum.SHA256), dir);
+
+            assertEquals(2, requests.get(), "the second attempt asks for the rest, not for all of it");
+            assertArrayEquals(body, Files.readAllBytes(installed));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * A server that ignores a range request is answered honestly: the file starts again from its beginning.
+     *
+     * <p>Joining a full answer onto the bytes of a broken one would produce a file that is longer than the release
+     * and fails its checksum - so the resume has to notice that the answer is not a piece.
+     */
+    @Test
+    void aServerThatIgnoresTheRangeStartsTheFileAgain(@TempDir Path dir) throws Exception {
+        byte[] body = new byte[128 * 1024];
+        new java.util.Random(11L).nextBytes(body);
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<String> secondRequest = new java.util.concurrent.atomic.AtomicReference<>("");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/jar", exchange -> {
+            int attempt = requests.incrementAndGet();
+            try {
+                if (attempt == 1) {
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body, 0, body.length / 2);
+                    exchange.close();
+                    return;
+                }
+                secondRequest.set(String.valueOf(exchange.getRequestHeaders().getFirst("Range")));
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } catch (IOException ignored) {
+                // The client can hang up first; what it kept is what this test is about.
+            }
+        });
+        server.start();
+        try {
+            Path installed = new Downloader().download(
+                    software("http://127.0.0.1:" + server.getAddress().getPort() + "/jar", sha256Of(body),
+                            Software.Checksum.SHA256), dir);
+
+            assertEquals(2, requests.get());
+            assertTrue(secondRequest.get().startsWith("bytes="),
+                    "the second attempt asks for a resume: " + secondRequest.get());
+            assertArrayEquals(body, Files.readAllBytes(installed),
+                    "a full answer after a resume must replace the bytes, not be appended to them");
         } finally {
             server.stop(0);
         }
