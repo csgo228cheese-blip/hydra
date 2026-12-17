@@ -42,7 +42,31 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.5";
+    public static final String VERSION = "1.1.6";
+
+    /**
+     * One update at a time.
+     *
+     * <p>Three of them can be asked for at once - the check at startup, the one an interval runs, and an operator
+     * typing `update` in the console - and on a container where automatic updating is on that is the normal case,
+     * because a core that has just taken the panel over checks for a newer release immediately. Two of them used
+     * to download the same release into the same file and race for it: one handed the panel over and the other
+     * reported "the release could not be downloaded ... nothing was changed", which was not true at all. The
+     * second one is refused now, by name, before it touches anything. Reentrant, because the console path calls
+     * the handover itself, and a quiet refusal is better than two handovers.
+     */
+    private static final java.util.concurrent.locks.ReentrantLock UPDATE_UNDER_WAY =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    /** Takes the right to update, or answers false when something else is in the middle of one. */
+    static boolean beginUpdate() {
+        return UPDATE_UNDER_WAY.tryLock();
+    }
+
+    /** Gives it back. */
+    static void endUpdate() {
+        UPDATE_UNDER_WAY.unlock();
+    }
 
     /** How long a panel login stays valid. Long enough to be usable, short enough to expire. */
     public static final Duration SESSION_LIFETIME = Duration.ofHours(12);
@@ -125,6 +149,15 @@ public final class Launcher {
         for (String interrupted : bootRef.get().interruptedInstalls()) {
             System.out.println("[hydra] " + interrupted);
         }
+        if (takingOver) {
+            // An operator who updates twice in a row has to know where the console is, because the process that
+            // reads it is the one the container started - this core's predecessor - and a build from before that
+            // forwarding existed ignores everything typed there. Saying it here is the difference between "the
+            // commands go to the core that runs them now" and knowing what to do about it.
+            for (String line : consoleHandoverHint()) {
+                System.out.println(line);
+            }
+        }
         System.out.println("[hydra] ready. Servers stay up until this process exits.");
         // Asked once, in the background: the panel is already serving, and a GitHub that is slow or blocked must
         // not delay a core that is ready.
@@ -171,6 +204,21 @@ public final class Launcher {
     }
 
     /**
+     * What an operator needs to know about the console after this core took the panel over, and nothing more.
+     *
+     * <p>The console in the hosting panel belongs to the process the container started, which is this core's
+     * predecessor: every line typed there is read by that process and has to be passed on, which is what this core
+     * does when it is the one holding it and what a build from before that existed does not do at all. That is the
+     * one situation where updating twice in a row looks like a broken feature, and it has one fix.
+     */
+    static List<String> consoleHandoverHint() {
+        return List.of(
+                "[hydra] the hosting console is passed to this core by the one that started the container",
+                "[hydra] a command typed there that does nothing means that one is older than this build:"
+                        + " restart the container once and the console follows every update after it");
+    }
+
+    /**
      * A shutdown that cannot be cut off by the panel closing underneath it.
      *
      * <p>The JVM ends when its last non-daemon thread does, and the threads that hold it are the panel's: a stop
@@ -212,6 +260,23 @@ public final class Launcher {
      */
     static boolean updateNow(net.hydra.core.Updates check, Path root, PanelServlet.CoreUpdater handover,
                              java.util.function.Consumer<String> say) {
+        if (!beginUpdate()) {
+            // An automatic check and an operator are allowed to want the same thing at the same moment; two
+            // handovers are not.
+            say.accept("an update is already under way; nothing was changed");
+            return false;
+        }
+        try {
+            return updateHoldingTheRight(check, root, handover, say);
+        } finally {
+            endUpdate();
+        }
+    }
+
+    /** The update itself, with the right to make one already taken. */
+    private static boolean updateHoldingTheRight(net.hydra.core.Updates check, Path root,
+                                                 PanelServlet.CoreUpdater handover,
+                                                 java.util.function.Consumer<String> say) {
         // Always a live answer. An operator who typed `update` has just asked for exactly that, and a core started
         // days ago holds the answer from its start: a release published since then was reported as "nothing to
         // update to" for ever, which is what a real deployment hit. The panel's own endpoint keeps its ten-minute
@@ -645,6 +710,11 @@ public final class Launcher {
                     console.accept(line);
                     recordHandover(root, line);
                 };
+                if (!beginUpdate()) {
+                    // The panel's endpoint and an automatic check can be asked for the same thing at the same
+                    // moment, and two handovers would fight for the port and for the file they both run from.
+                    return new net.hydra.core.HotUpdate.Outcome(false, "an update is already under way", 0L);
+                }
                 try {
                     return handover(file, log);
                 } catch (RuntimeException | Error e) {
@@ -660,6 +730,8 @@ public final class Launcher {
                         }
                     }
                     return new net.hydra.core.HotUpdate.Outcome(false, "the handover failed: " + e, 0L);
+                } finally {
+                    endUpdate();
                 }
             }
 

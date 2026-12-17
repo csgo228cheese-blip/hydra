@@ -224,6 +224,11 @@ so a player never sees the update. The old process stays resident as the contain
 the container dies with it, and it hands the console on: every line typed into the hosting panel goes to
 the core that actually runs the servers, and the container ends when that core does.
 
+That console, though, belongs to the process the container started, so it is always one build behind the
+core being read. A core older than 1.1.3 (which is when the keeper began passing lines on) ignores what is
+typed there after an update: restart the container once, which saves and stops the servers, and from then on
+the console follows every update, however many of them there are.
+
 ## Updates from GitHub
 
 The core knows where it is published and can say whether a newer release exists. It asks GitHub's release

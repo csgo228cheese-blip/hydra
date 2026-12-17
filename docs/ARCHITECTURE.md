@@ -252,6 +252,13 @@ keeper forwards every line it reads to the core that runs the servers (a `stop` 
 rather than end the keeper underneath them), and ends the container when that core ends: a keeper with nothing
 behind it is a container the host still counts as serving while no panel answers.
 
+The console therefore belongs to whichever process the container itself started, and that is always one build
+behind the core being read. A keeper from before this forwarding existed (anything older than 1.1.3) reads every
+line and does nothing with it, so an operator on such a build who updates twice in a row finds the console silent
+- which reads as the whole hot update being broken. One restart of the container hands the console over for good:
+after it, every update follows, however many of them there are. The core that takes the panel over says that in
+its own console rather than leaving the operator to work it out.
+
 Nothing about that needs a jar dropped in by hand any more. The core asks GitHub for its own newest release
 (`docs/API.md`), and an operator updates it from the hosting panel's console:
 

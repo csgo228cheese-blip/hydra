@@ -270,6 +270,46 @@ class LauncherTest {
         assertEquals(List.of("exit"), calls, "an operator who asked for a stop has to get one");
     }
 
+    /**
+     * An operator who updates twice in a row is told where the console is, and what to do when it is not there.
+     *
+     * <p>The process that reads the hosting console is the one the container started, so an update leaves an older
+     * core holding it - a live deployment typed `update` after an update, was answered "the commands go to the core
+     * that runs them now", and had no way to know that one restart of the container is all it takes.
+     */
+    @Test
+    void aCoreThatTookThePanelOverSaysWhereTheConsoleIs() {
+        String hint = String.join("\n", Launcher.consoleHandoverHint());
+
+        assertTrue(hint.contains("older than this build"), hint);
+        assertTrue(hint.contains("restart the container once"), hint);
+    }
+
+    /**
+     * Two updates at the same moment are not two updates.
+     *
+     * <p>An automatic check and an operator typing `update` want the same thing at the same instant on any container
+     * where automatic updating is on, because a core that has just taken the panel over checks immediately. Two of
+     * them used to race for the same release file: one handed over and the other said "the release could not be
+     * downloaded ... nothing was changed", which was false. One runs, the other is told so.
+     */
+    @Test
+    void aSecondUpdateIsRefusedWhileOneIsUnderWay() throws Exception {
+        assertTrue(Launcher.beginUpdate());
+        try {
+            java.util.concurrent.atomic.AtomicBoolean second = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Thread other = new Thread(() -> second.set(Launcher.beginUpdate()), "second-update");
+            other.start();
+            other.join();
+
+            assertFalse(second.get(), "a second update on another thread must not even start");
+        } finally {
+            Launcher.endUpdate();
+        }
+        assertTrue(Launcher.beginUpdate(), "and the right is free again once the first is done");
+        Launcher.endUpdate();
+    }
+
     @Test
     void theVersionIsNotEmpty() {
         assertTrue(Launcher.VERSION.matches("\\d+\\.\\d+\\.\\d+"), Launcher.VERSION);
