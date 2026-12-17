@@ -312,9 +312,14 @@ public final class AdoptedRuntime implements ServerRuntime {
             rcon.command(line);
         } catch (IOException e) {
             // The factory refuses when there is no usable RCON; the pipe a real child has is not available to a
-            // runtime that took the server over, and pretending otherwise would lose the command silently.
+            // runtime that took the server over, and pretending otherwise would lose the command silently. The
+            // remedy is part of the answer: the console is read-only until the server is started by this core once.
+            String remedy = instance.role() == Instance.Role.PROXY
+                    ? "restart it once from the panel and its console is writable again"
+                    : "restart it once from the panel: that turns RCON on and writes the port and password down, and"
+                            + " its console is writable from then on";
             throw new IOException("this server was taken over by a core update, so its console can only be"
-                    + " written to over RCON, and RCON is not usable: " + e.getMessage(), e);
+                    + " written to over RCON, and RCON is not usable: " + e.getMessage() + ". " + remedy, e);
         }
     }
 

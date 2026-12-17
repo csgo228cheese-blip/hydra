@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import net.hydra.core.ConsoleBuffer;
 import net.hydra.core.Core;
 import net.hydra.core.CoreException;
@@ -31,6 +32,13 @@ import org.eclipse.jetty.websocket.api.annotations.WebSocket;
  * server by its credential rather than by its URL - guessing another server's address gets you
  * nowhere.
  *
+ * <p>The token has a lifetime, and the interface is built for that: it renews the token and
+ * authenticates again on the socket it already holds when the daemon says the token is running out.
+ * This socket therefore speaks that part of the protocol too - {@code token expiring} before the
+ * expiry, {@code token expired} after it, and a second {@code auth} accepted on a live connection - 
+ * because a socket that simply went quiet at the end of the first token left an open tab on the
+ * console spinner until somebody reloaded the page.
+ *
  * <p>Frames are the panel's: {@code auth success}, {@code status}, {@code console output}, and
  * {@code send command} / {@code send logs} / {@code send stats} coming back. Reusing the vocabulary
  * is what lets the original interface's console work unchanged.
@@ -43,6 +51,25 @@ public final class ConsoleSocket {
     private static final int SUBSCRIBER_QUEUE = 1024;
     private static final long STATS_INTERVAL_MILLIS = 2_000L;
     private static final long POLL_TIMEOUT_MILLIS = 250L;
+
+    /**
+     * How long before its expiry a token is announced as expiring, and the shortest gap between two
+     * announcements. Wings ticks every thirty seconds and warns inside the last sixty, and the interface
+     * answers either announcement the same way: it asks the panel for a fresh token and authenticates
+     * again on this socket.
+     */
+    private static final long EXPIRY_WARNING_MILLIS = 60_000L;
+    private static final long EXPIRY_NOTICE_GAP_MILLIS = 30_000L;
+
+    /**
+     * The shortest gap between two {@code token expired} answers to work that was refused for it. Told
+     * once rather than once per console line, so a busy server cannot turn an expired token into a
+     * flood of frames.
+     */
+    private static final long EXPIRED_ANSWER_GAP_MILLIS = 5_000L;
+
+    /** How often a failure in the console loop is reported, so a broken line cannot spam the core's log. */
+    private static final long FAILURE_REPORT_GAP_MILLIS = 60_000L;
 
     /**
      * How long a power action may take to ask a server to stop before anything is forced. The same window the
@@ -60,8 +87,12 @@ public final class ConsoleSocket {
     private volatile boolean closed;
     private volatile ConsoleBuffer.Subscription subscription;
     private Thread pump;
-    private final AtomicBoolean statsWanted = new AtomicBoolean(false);
     private volatile long lastStatsAt;
+    /** When the token this connection is authenticated with stops working; zero before authentication. */
+    private volatile long expiresAtMillis;
+    private final AtomicLong lastExpiringNoticeAt = new AtomicLong();
+    private final AtomicLong lastExpiredNoticeAt = new AtomicLong();
+    private final AtomicLong lastFailureReportAt = new AtomicLong();
     /** One power action at a time, the way Wings guards its own: mashing the buttons starts nothing twice. */
     private final AtomicBoolean powerAction = new AtomicBoolean(false);
 
@@ -89,7 +120,7 @@ public final class ConsoleSocket {
             event = name.getAsString();
             args = frame.has("args") && frame.get("args").isJsonArray() ? frame.getAsJsonArray("args") : new JsonArray();
         } catch (RuntimeException e) {
-            send(event("daemon error", "the message could not be read"));
+            sendRaw(event("daemon error", "the message could not be read"));
             return;
         }
 
@@ -97,14 +128,11 @@ public final class ConsoleSocket {
             case "auth" -> auth(first(args));
             case "send command" -> command(first(args));
             case "send logs" -> bound().ifPresent(this::sendHistory);
-            case "send stats" -> {
-                statsWanted.set(true);
-                bound().ifPresent(runtime -> sendStats(runtime));
-            }
+            case "send stats" -> bound().ifPresent(this::sendStats);
             // The interface's power buttons speak this, not a REST route: PowerButtons.tsx sends
             // `set state` with start/stop/restart/kill over this same socket.
             case "set state" -> setState(first(args));
-            default -> send(event("daemon error", "unsupported event <" + event + ">"));
+            default -> sendRaw(event("daemon error", "unsupported event <" + event + ">"));
         }
     }
 
@@ -118,15 +146,37 @@ public final class ConsoleSocket {
         stop();
     }
 
+    /**
+     * Authenticates this connection, or renews the token it is already authenticated with.
+     *
+     * <p>A renewal is not an error path, it is the normal life of a console: the interface holds a token for a
+     * few minutes, replaces it when told, and sends it again over the socket it already has. What must not
+     * happen is what used to: a token that had merely run out was answered with the invalid-credentials frame
+     * and a clean close, and a clean close is the one close the interface does not reconnect after. The tab
+     * stayed on the console spinner for the rest of the day.
+     */
     private void auth(String token) {
-        Optional<JsonObject> claims = Jwt.verify(secret, token, System.currentTimeMillis());
-        if (claims.isEmpty()) {
-            send(event("auth error", "the console token is not valid"));
-            close();
+        long now = System.currentTimeMillis();
+        Optional<JsonObject> verified = Jwt.verify(secret, token, now);
+        if (verified.isEmpty()) {
+            Optional<JsonObject> signed = Jwt.signedClaims(secret, token);
+            if (signed.isPresent() && Jwt.expired(signed.orElseThrow(), now)) {
+                // Ours, and merely out of date: this is exactly what the interface answers by asking for a
+                // new token. The socket stays open and nothing else about it changes. An explicit attempt is
+                // always answered, not throttled like the refusal of a console line.
+                lastExpiredNoticeAt.set(now);
+                sendRaw(event("token expired"));
+                return;
+            }
+            sendRaw(event("jwt error", "the console token is not valid"));
             return;
         }
-        JsonObject verified = claims.orElseThrow();
-        String requested = verified.has("server_uuid") ? verified.get("server_uuid").getAsString() : "";
+        JsonObject claims = verified.orElseThrow();
+        String requested = claims.has("server_uuid") ? claims.get("server_uuid").getAsString() : "";
+        if (instanceId != null && !instanceId.equals(requested)) {
+            sendRaw(event("jwt error", "this connection is bound to another server"));
+            return;
+        }
         try {
             // The runtime is created here - not runtime(id), which answers only for a server that already has
             // one. A server that exists but has not been started (which is every server right after the core
@@ -135,18 +185,23 @@ public final class ConsoleSocket {
             // until somebody starts the server by another route. Created here, not started.
             core.runtimeFor(requested);
         } catch (CoreException e) {
-            send(event("auth error", "the server is not known to this core"));
-            close();
+            sendRaw(event("jwt error", "the server is not known to this core"));
             return;
         }
+        boolean first = instanceId == null;
         this.instanceId = requested;
-        this.claims = verified;
-        this.mayWrite = hasPermission(verified, "control.console");
-        send(event("auth success"));
+        this.claims = claims;
+        this.mayWrite = hasPermission(claims, "control.console");
+        this.expiresAtMillis = claims.get("exp").getAsLong() * 1000L;
+        this.lastExpiringNoticeAt.set(0L);
+        this.lastExpiredNoticeAt.set(0L);
+        sendRaw(event("auth success"));
         // The history is not pushed from here: the interface clears its terminal and asks for the log the
         // moment it connects, so a tail sent as well would arrive a second time and every old line of the
         // console would be read twice. Wings answers that request and pushes nothing; so does this.
-        startPump();
+        if (first) {
+            startPump();
+        }
     }
 
     private static boolean hasPermission(JsonObject claims, String permission) {
@@ -170,14 +225,18 @@ public final class ConsoleSocket {
         if (runtime.isEmpty() || line == null || line.isBlank()) {
             return;
         }
+        if (tokenHasRunOut()) {
+            sendExpiredNow();
+            return;
+        }
         if (!mayWrite) {
-            send(event("daemon message", "You do not have permission to send commands to this server."));
+            sendRaw(event("daemon message", "You do not have permission to send commands to this server."));
             return;
         }
         try {
             runtime.orElseThrow().command(line);
         } catch (Exception e) {
-            send(event("daemon message", "the command could not be delivered: " + e.getMessage()));
+            sendRaw(event("daemon message", "the command could not be delivered: " + e.getMessage()));
         }
     }
 
@@ -203,6 +262,10 @@ public final class ConsoleSocket {
         if (instanceId == null || action == null || action.isBlank()) {
             return;
         }
+        if (tokenHasRunOut()) {
+            sendExpiredNow();
+            return;
+        }
         String permission = switch (action) {
             case "start" -> "control.start";
             case "restart" -> "control.restart";
@@ -210,16 +273,16 @@ public final class ConsoleSocket {
             default -> null;
         };
         if (permission == null) {
-            send(event("daemon error", "unsupported power action <" + action + ">"));
+            sendRaw(event("daemon error", "unsupported power action <" + action + ">"));
             return;
         }
         if (!hasPermission(claims, permission)) {
-            send(event("daemon message", "You do not have permission to " + action + " this server."));
+            sendRaw(event("daemon message", "You do not have permission to " + action + " this server."));
             return;
         }
         boolean exclusive = !"kill".equals(action);
         if (exclusive && !powerAction.compareAndSet(false, true)) {
-            send(event("daemon error",
+            sendRaw(event("daemon error",
                     "another power action is currently being processed for this server, please try again later"));
             return;
         }
@@ -250,13 +313,19 @@ public final class ConsoleSocket {
     }
 
     /**
-     * Reads the runtime's console, and keeps up with that runtime being replaced.
+     * Reads the runtime's console, pushes its numbers, and keeps up with that runtime being replaced.
      *
      * <p>A runtime object does not live as long as the server it runs: changing a setting - the Java version,
      * the memory, the jar - makes the core build a new one at the next start, and a socket subscribed to the
      * old one goes deaf. Its console stops printing and its power buttons keep whatever state they last
      * heard, so an operator whose server is actually running sees a dead Stop button. This follows the swap
      * instead of holding the object it authenticated with.
+     *
+     * <p>The numbers go out every couple of seconds without being asked. The interface asks once, when its
+     * socket object is created, and never again - so after any reconnection a socket that only answered that
+     * one request pushed nothing, the statistics panel froze at its last values, and the connection then sat
+     * idle until something closed it. Wings pushes resource usage on its own for the same reason: an open
+     * console is a live connection, not a request that was answered.
      */
     private void startPump() {
         Thread worker = new Thread(() -> {
@@ -269,26 +338,65 @@ public final class ConsoleSocket {
                         subscribed = current;
                         sendStatus(current.state());
                     }
+                    announceTokenLife();
                     String line = subscription == null ? null : subscription.poll(POLL_TIMEOUT_MILLIS);
                     if (line != null) {
                         sendConsole(List.of(line));
                         continue;
                     }
-                    if (current != null && statsWanted.get()
-                            && System.currentTimeMillis() - lastStatsAt > STATS_INTERVAL_MILLIS) {
+                    if (current != null && System.currentTimeMillis() - lastStatsAt >= STATS_INTERVAL_MILLIS) {
                         sendStats(current);
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
                 } catch (RuntimeException e) {
-                    return;
+                    // A console that goes silent because one line could not be read is a console an operator
+                    // reads as broken. Say it happened, wait a moment, and keep following the server.
+                    reportFailure(e);
+                    sleep(POLL_TIMEOUT_MILLIS);
                 }
             }
         }, "hydra-console-" + instanceId);
         worker.setDaemon(true);
         this.pump = worker;
         worker.start();
+    }
+
+    /**
+     * Tells the client when the token it authenticated with is about to end, and again when it has.
+     *
+     * <p>Both announcements mean the same thing to the interface: ask the panel for a new token and send it on
+     * this socket. Without them a console simply stops being allowed to work at the end of the first token,
+     * which is the state an operator finds an open tab in the morning.
+     */
+    private void announceTokenLife() {
+        long expires = expiresAtMillis;
+        if (expires <= 0) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now >= expires) {
+            sendTokenExpired(EXPIRY_NOTICE_GAP_MILLIS);
+        } else if (expires - now <= EXPIRY_WARNING_MILLIS) {
+            announce(lastExpiringNoticeAt, now, EXPIRY_NOTICE_GAP_MILLIS, "token expiring");
+        }
+    }
+
+    /** The first {@code token expired} answer to work that was refused, at most once per notice gap. */
+    private void sendExpiredNow() {
+        sendTokenExpired(EXPIRED_ANSWER_GAP_MILLIS);
+    }
+
+    private void sendTokenExpired(long gapMillis) {
+        announce(lastExpiredNoticeAt, System.currentTimeMillis(), gapMillis, "token expired");
+    }
+
+    private void announce(AtomicLong lastAt, long now, long gapMillis, String event) {
+        long previous = lastAt.get();
+        if (now - previous >= gapMillis && lastAt.compareAndSet(previous, now)) {
+            sendRaw(event(event));
+        }
     }
 
     /** Points this socket at a runtime's console, dropping an earlier subscription if there was one. */
@@ -353,6 +461,31 @@ public final class ConsoleSocket {
         sendConsole(history);
     }
 
+    /** True once the token this socket is authenticated with has run out. */
+    private boolean tokenHasRunOut() {
+        long expires = expiresAtMillis;
+        return expires > 0 && System.currentTimeMillis() >= expires;
+    }
+
+    /** The first sign that something in the console loop failed, at most once per report gap. */
+    private void reportFailure(RuntimeException cause) {
+        long now = System.currentTimeMillis();
+        long previous = lastFailureReportAt.get();
+        if (now - previous < FAILURE_REPORT_GAP_MILLIS || !lastFailureReportAt.compareAndSet(previous, now)) {
+            return;
+        }
+        System.out.println("[hydra] the console of " + instanceId + " hit an error and kept following the"
+                + " server: " + cause);
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static JsonObject event(String name, String... args) {
         JsonObject frame = new JsonObject();
         frame.addProperty("event", name);
@@ -370,7 +503,23 @@ public final class ConsoleSocket {
         return args.isEmpty() || args.get(0).isJsonNull() ? null : args.get(0).getAsString();
     }
 
+    /**
+     * A frame about the server: nothing of it leaves once the token has run out.
+     *
+     * <p>The token's lifetime is a promise to the operator who signed in that this socket stops being a way
+     * into the console when it ends, and the interface replaces the token long before that happens. What
+     * arrives after the expiry is answered with {@code token expired}, which is the request to replace it.
+     */
     private void send(JsonObject frame) {
+        if (tokenHasRunOut()) {
+            sendExpiredNow();
+            return;
+        }
+        sendRaw(frame);
+    }
+
+    /** A frame about the connection itself, which is never subject to the token that is the subject. */
+    private void sendRaw(JsonObject frame) {
         Session current = session;
         if (current == null || closed || !current.isOpen()) {
             return;
@@ -381,14 +530,6 @@ public final class ConsoleSocket {
             // A socket that died mid-send is not worth reporting; the close handler cleans up.
             stop();
         }
-    }
-
-    private void close() {
-        Session current = session;
-        if (current != null && current.isOpen()) {
-            current.close(1000, "closing", Callback.NOOP);
-        }
-        stop();
     }
 
     private void stop() {

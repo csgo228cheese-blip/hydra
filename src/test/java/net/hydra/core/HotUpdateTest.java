@@ -117,6 +117,8 @@ class HotUpdateTest {
                 runtime.command("say hi");
             } catch (IOException e) {
                 assertTrue(e.getMessage().contains("taken over"), e.getMessage());
+                assertTrue(e.getMessage().contains("restart it once from the panel"),
+                        "the message says what to do about it: " + e.getMessage());
             }
 
             runtime.release();
@@ -161,6 +163,35 @@ class HotUpdateTest {
             assertEquals(ServerState.OFFLINE, runtime.state());
             assertTrue(PidFile.read(directory).isEmpty(), "a stopped server must not be adopted again");
         } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    /**
+     * An adopted server whose settings have no RCON says so, in its own console, with the way out.
+     *
+     * <p>Its pipe belonged to the core that started it, so RCON is the only way to write to it; with RCON off the
+     * console can be read and not written, and an operator who is not told that finds out when a command is
+     * refused. One restart from the panel writes RCON on and the console is writable from then on.
+     */
+    @Test
+    void anAdoptedServerWithRconOffSaysItsConsoleIsReadOnly(@TempDir Path root) throws Exception {
+        Process child = javaSleep(120_000L);
+        Core core = Core.withJavaExecutable(root, CoreConfig.load(root.resolve(CoreConfig.CONFIG_FILE_NAME),
+                java.util.Map.of()), Path.of(javaExecutable()));
+        try {
+            core.create(Instance.server("survival", 25566));
+            Path directory = core.instanceDirectory("survival");
+            Files.writeString(directory.resolve("server.properties"), "enable-rcon=false\n");
+            PidFile.write(directory, child.pid());
+
+            assertEquals(1, core.adoptRunning().size());
+
+            String said = String.join("\n", core.runtime("survival").orElseThrow().console().tail(20));
+            assertTrue(said.contains("console can only be read"), said);
+            assertTrue(said.contains("Restarting it once from the panel"), said);
+        } finally {
+            core.close();
             child.destroyForcibly();
         }
     }

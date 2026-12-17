@@ -40,8 +40,15 @@ public final class Jwt {
         return signingInput + "." + ENCODER.encodeToString(hmac(secret, signingInput));
     }
 
-    /** The claims, or empty when the token is not ours, is damaged, or has expired. */
-    public static Optional<JsonObject> verify(byte[] secret, String token, long nowMillis) {
+    /**
+     * The claims of a token we signed, whether or not its expiry has passed.
+     *
+     * <p>Nothing here is trusted: the signature, the header's algorithm and the shape of the payload are all
+     * checked, exactly as {@link #verify} checks them. The one question a caller may still have to answer for
+     * itself is the expiry, because a console token that has merely run out is not a forged one: the
+     * interface replaces it and authenticates again on the socket it already holds.
+     */
+    public static Optional<JsonObject> signedClaims(byte[] secret, String token) {
         if (token == null || secret == null) {
             return Optional.empty();
         }
@@ -63,19 +70,61 @@ public final class Jwt {
             return Optional.empty();
         }
         try {
-            JsonObject headerObject = JsonParser.parseString(new String(header, StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject headerObject = JsonParser.parseString(new String(header, StandardCharsets.UTF_8))
+                    .getAsJsonObject();
             JsonElement algorithm = headerObject.get("alg");
             if (algorithm == null || !"HS256".equals(algorithm.getAsString())) {
                 return Optional.empty();
             }
-            JsonObject claims = JsonParser.parseString(new String(payload, StandardCharsets.UTF_8)).getAsJsonObject();
-            JsonElement expires = claims.get("exp");
-            if (expires == null || expires.getAsLong() * 1000L <= nowMillis) {
-                return Optional.empty();
-            }
-            return Optional.of(claims);
+            return Optional.of(JsonParser.parseString(new String(payload, StandardCharsets.UTF_8))
+                    .getAsJsonObject());
         } catch (RuntimeException e) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * True when these claims carry an expiry that has passed. A token without a usable expiry is not
+     * "merely expired": it is not acceptable at all, which is {@link #verify}'s question.
+     */
+    public static boolean expired(JsonObject claims, long nowMillis) {
+        if (claims == null) {
+            return false;
+        }
+        JsonElement expires = claims.get("exp");
+        if (expires == null || !expires.isJsonPrimitive()) {
+            return false;
+        }
+        try {
+            return expires.getAsLong() * 1000L <= nowMillis;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The claims, or empty when the token is not ours, is damaged, carries no usable expiry, or has
+     * expired.
+     */
+    public static Optional<JsonObject> verify(byte[] secret, String token, long nowMillis) {
+        Optional<JsonObject> claims = signedClaims(secret, token);
+        JsonObject parsed = claims.orElse(null);
+        if (parsed == null || !expiryIsUsable(parsed) || expired(parsed, nowMillis)) {
+            return Optional.empty();
+        }
+        return claims;
+    }
+
+    private static boolean expiryIsUsable(JsonObject claims) {
+        JsonElement expires = claims.get("exp");
+        if (expires == null || !expires.isJsonPrimitive()) {
+            return false;
+        }
+        try {
+            expires.getAsLong();
+            return true;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

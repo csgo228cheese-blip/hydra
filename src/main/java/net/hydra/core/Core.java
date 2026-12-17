@@ -658,6 +658,16 @@ public final class Core implements AutoCloseable {
                     "starting <" + id + "> would need " + wanted + " MB of the container's "
                             + config.memoryLimitMb() + " MB");
         }
+        // The files this core owns are written before the process starts: the port it has to listen on, and the
+        // RCON a core that did not start it needs in order to write to its console. Applying them only when a
+        // server is created or edited is why a legacy server kept `enable-rcon=false` for ever, and why its
+        // console was read-only after the first core update took it over.
+        try {
+            ChildServerFiles.apply(directory, instance);
+        } catch (IOException e) {
+            throw new CoreException(CoreException.Kind.FAILED,
+                    "the settings of <" + id + "> could not be written: " + e.getMessage(), e);
+        }
         // Written before the process starts: a proxy that comes up with yesterday's server list is a
         // server that exists and cannot be reached.
         prepareNetwork(instance);
@@ -935,6 +945,18 @@ public final class Core implements AutoCloseable {
                 // goes wrong leaves that file as the last record of a running server, and a core that adopted the
                 // server without renewing the record would be the last to know it is there.
                 PidFile.write(instanceDirectory(instance), runtime.pid());
+                if (!ChildServerFiles.rconEnabled(instanceDirectory(instance))) {
+                    // Said once, here, where the operator reads the server's console: a taken-over server whose
+                    // settings have no RCON can be read and not written, and the fix is one restart.
+                    runtime.console().append(instance.role() == Instance.Role.PROXY
+                            ? "[hydra] its console can only be read from here: a proxy has no RCON, and the core that"
+                                    + " started this one has the only pipe into it. Restarting it once from the panel"
+                                    + " gives it a console this core can write to."
+                            : "[hydra] its console can only be read from here: its RCON is switched off, and a core"
+                                    + " that did not start it has no pipe to write to. Restarting it once from the"
+                                    + " panel turns RCON on and writes the port and password down, and its console is"
+                                    + " writable from then on.");
+                }
                 adopted.add(instance.id() + " (pid " + runtime.pid() + ")");
             }
         }

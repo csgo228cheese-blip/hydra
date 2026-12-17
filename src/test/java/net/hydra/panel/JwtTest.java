@@ -95,6 +95,35 @@ class JwtTest {
     }
 
     @Test
+    void aTokenThatOnlyRanOutIsStillReadableSoItCanBeToldApartFromAForgedOne() {
+        String token = Jwt.sign(SECRET, claims(60));
+
+        // The socket answers a token of ours that has run out with "token expired" - the request to replace
+        // it - and anything else with the invalid-credentials error. That distinction needs the claims of a
+        // token past its expiry, and the signature checked just as strictly as for a live one.
+        JsonObject signed = Jwt.signedClaims(SECRET, token).orElseThrow();
+        assertTrue(Jwt.expired(signed, NOW + 61_000));
+        assertFalse(Jwt.expired(signed, NOW));
+        assertTrue(Jwt.verify(SECRET, token, NOW + 61_000).isEmpty());
+
+        String tampered = token.substring(0, token.length() - 1) + (token.endsWith("A") ? "B" : "A");
+        assertTrue(Jwt.signedClaims(SECRET, tampered).isEmpty(), "an edited token is not merely expired");
+        assertTrue(Jwt.signedClaims("ffffffffffffffffffffffffffffffff".getBytes(), token).isEmpty());
+    }
+
+    @Test
+    void aTokenWithoutAnExpiryIsNotMerelyExpired() {
+        JsonObject noExpiry = new JsonObject();
+        noExpiry.addProperty("server_uuid", "survival");
+        String token = Jwt.sign(SECRET, noExpiry);
+
+        JsonObject signed = Jwt.signedClaims(SECRET, token).orElseThrow();
+        assertFalse(Jwt.expired(signed, NOW + 86_400_000L),
+                "a token that never expires is refused, not treated as one the client may replace");
+        assertTrue(Jwt.verify(SECRET, token, NOW).isEmpty());
+    }
+
+    @Test
     void aTokenWithoutAnExpiryIsRefused() {
         JsonObject noExpiry = new JsonObject();
         noExpiry.addProperty("server_uuid", "survival");

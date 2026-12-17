@@ -217,6 +217,32 @@ class CoreTest {
     }
 
     @Test
+    void startingAServerBringsItsSettingsInLineFirst(@TempDir Path dir) throws Exception {
+        core = core(dir, config());
+        core.create(Instance.server("survival", 25566));
+        writeJar(core, "survival");
+        // A server whose files were last written by something else: the port it listens on is not the one the
+        // panel shows, and RCON - the only channel into it once a core update takes it over - is switched off.
+        Files.writeString(core.instanceDirectory("survival").resolve("server.properties"), """
+                enable-rcon=false
+                server-port=1
+                """);
+
+        core.start("survival");
+        awaitRunning(core, "survival");
+        try {
+            ServerProperties props = ServerProperties.read(
+                    core.instanceDirectory("survival").resolve("server.properties"));
+            assertEquals("25566", props.get("server-port").orElseThrow(),
+                    "the server has to listen where the panel says it does");
+            assertEquals("true", props.get("enable-rcon").orElseThrow(),
+                    "and it has to be writable over RCON, which is what an adopted console has left");
+        } finally {
+            core.stop("survival", Duration.ofSeconds(10));
+        }
+    }
+
+    @Test
     void aForgeStyleServerStartsWithItsArgumentsFileAndNeedsNoJar(@TempDir Path dir) throws Exception {
         core = core(dir, config());
         Instance modded = core.create(Instance.server("modded", 25566).withSoftware("forge", "1.20.1"));

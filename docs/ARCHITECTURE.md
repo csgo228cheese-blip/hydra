@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.7. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.8. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -45,8 +45,7 @@ These are not preferences. Every design decision below follows from them.
 | Choice | Reason |
 |---|---|
 | Java 17 bytecode (`--release 17`) | The floor is the host egg's JVM. Java 25 is used to build; 17 keeps every current yolks image working. |
-| `com.sun.net.httpserver` (JDK) | HTTP with zero dependencies; trivially portable. |
-| Java-WebSocket 1.6.0 | One small jar, no transitive dependencies, for the console/stats websocket. |
+| Jetty 12.0.21 (ee10, server and websocket) | One embedded server for the panel, its assets, the API, multipart uploads and the console websocket on the same port. The JDK's `com.sun.net.httpserver` cannot upgrade a connection, and a hand-rolled websocket handshake or multipart parser is exactly the code this core should not own. |
 | Gson 2.11.0 | JSON for API, state and every generated config; small, stable, record support. |
 | MariaDB Connector/J 3.4.1 | Speaks the MySQL wire protocol, so it reaches MySQL and MariaDB alike, and it is **LGPL-2.1** - redistributable inside a product, unlike Oracle's Connector/J, which is GPL-2.0 with a FOSS exception that does not cover a commercial build. Its `jna` transitive dependency (five megabytes of native dispatch binaries for nine platforms, for a Unix-socket transport this core never uses) is excluded. |
 | JSON state files, not SQLite | State is a handful of instances. Atomic writes give the durability a database would, without a native library to extract or trust. |

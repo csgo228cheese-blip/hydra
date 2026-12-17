@@ -590,7 +590,9 @@ class ServerScreensTest {
         claims.addProperty("exp", (System.currentTimeMillis() + 60_000) / 1000);
         Console console = panel.connect("survival", Jwt.sign(SECRET, claims));
         try {
-            console.awaitContaining("\"auth error\"", Duration.ofSeconds(5));
+            // The interface's own vocabulary for a token it cannot use: it shows the reason and stops
+            // trying. `auth error` was a word only this core understood, so the interface ignored it.
+            console.awaitContaining("\"jwt error\"", Duration.ofSeconds(5));
         } finally {
             console.close();
         }

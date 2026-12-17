@@ -36,6 +36,30 @@ public final class ChildServerFiles {
         return java.util.HexFormat.of().formatHex(random);
     }
 
+    /**
+     * Whether the server's own settings give a core that did not start it a way to write to its console.
+     *
+     * <p>A server this core started is commanded through its standard input, which an adopted one no longer has;
+     * RCON is what is left. A proxy has none at all, so this answers false for it.
+     */
+    public static boolean rconEnabled(Path instanceDirectory) {
+        try {
+            return "true".equalsIgnoreCase(ServerProperties.read(instanceDirectory.resolve(SERVER_PROPERTIES))
+                    .get("enable-rcon").orElse(""));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean usablePort(String value) {
+        try {
+            int port = Integer.parseInt(value.trim());
+            return port >= 1 && port <= 65535;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     private ChildServerFiles() {
     }
 
@@ -52,15 +76,21 @@ public final class ChildServerFiles {
         properties.set("server-ip", instance.bind().address());
         properties.set("server-port", String.valueOf(instance.port()));
         properties.set("query.port", String.valueOf(instance.port()));
-        if (instance.role() != Instance.Role.PROXY && properties.get("enable-rcon").isEmpty()) {
-            // RCON is how the core can ask who is playing: the one question standard input cannot answer.
-            // It listens on the address the server itself binds, so a proxied backend keeps it on loopback;
-            // a server that is reachable directly is reachable on this port too, and what protects it is the
-            // password generated here, once - a new one on every start would break whatever the operator
-            // configured around it.
+        if (instance.role() != Instance.Role.PROXY
+                && !"true".equalsIgnoreCase(properties.get("enable-rcon").orElse(""))) {
+            // RCON is the console a server has when this core did not start it: after a core update every server is
+            // adopted, its pipe belongs to the core that started it, and RCON is the only way left to write to it.
+            // A file that says "false" is brought in line here - the alternative is a console that can be read and
+            // not written, which is exactly what an operator saw after an update. The port and the password are
+            // only generated when they are missing or unusable, so a port forward or a proxy configured around
+            // them keeps working.
             properties.set("enable-rcon", "true");
-            properties.set("rcon.port", String.valueOf(rconPortFor(instance.port())));
-            properties.set("rcon.password", randomPassword());
+            if (!usablePort(properties.get("rcon.port").orElse(""))) {
+                properties.set("rcon.port", String.valueOf(rconPortFor(instance.port())));
+            }
+            if (properties.get("rcon.password").orElse("").isBlank()) {
+                properties.set("rcon.password", randomPassword());
+            }
             properties.set("broadcast-rcon-to-ops", "false");
         }
         properties.write(propertiesFile);
