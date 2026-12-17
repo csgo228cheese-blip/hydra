@@ -10,6 +10,16 @@
   <name>HYDRA Core</name>
   <description>Minecraft server orchestrator: one container, many server instances, no root.</description>
 
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/license/mit</url>
+      <distribution>repo</distribution>
+      <comments>The built Pterodactyl interface this jar carries keeps its own MIT notice
+        (web/pterodactyl-LICENSE.md).</comments>
+    </license>
+  </licenses>
+
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- 17 is the floor: the core runs on whatever JVM the host egg gives us. -->

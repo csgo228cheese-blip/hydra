@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.7.
+HYDRA Core 1.1.8.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -315,7 +315,9 @@ the endpoint map, recipes, and `tools/hydra-api.ps1`.
 
 ## Licence and credits
 
-This project is under the GNU General Public License v3.0, in `LICENSE`.
+This project is under the MIT licence, in `LICENSE`. It was GPL-3.0 until 1.1.8; nothing in it came from a
+copyleft work, so the change is a permission rather than a revocation - everybody who took it under the GPL
+keeps those rights.
 
 The interface is Pterodactyl's built frontend, redistributed under its MIT licence, which ships inside
 the jar as `src/main/resources/web/pterodactyl-LICENSE.md`. The daemon API this core implements is the
