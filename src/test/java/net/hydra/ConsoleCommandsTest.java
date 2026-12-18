@@ -217,25 +217,56 @@ class ConsoleCommandsTest {
     }
 
     /**
-     * The keeper ends its container when the core it handed the servers to ends.
+     * The keeper ends its container when the core it handed the servers to ends, and says so once.
      *
      * <p>Its only job is to keep the container alive for that core. Left alive with nothing behind it, the host
      * still counts the container as serving while no panel and no server answers.
      */
     @Test
     void theKeeperEndsTheContainerWhenTheCoreThatRunsTheServersEnds(@TempDir Path dir) throws Exception {
+        List<String> ended = new ArrayList<>();
+        List<String> said = whenTheSuccessorEnds(true, ended);
+
+        assertEquals(List.of("end"), ended, "a container with no core behind it must end");
+        assertEquals(List.of("[hydra] the core that took the panel over has ended; this container ends with it"), said,
+                "and the console says why it ended");
+    }
+
+    /**
+     * A keeper that a handover created ends quietly, because the container it lives in is not the one ending.
+     *
+     * <p>Two updates without a restart leave a keeper watching a keeper. Both used to announce the end of the
+     * container, so the console showed the same line twice - and the inner one was announcing an ending while the
+     * process the host started was still running.
+     */
+    @Test
+    void aKeeperThatWasItselfAHandoverEndsWithoutClaimingTheContainerEnds(@TempDir Path dir) throws Exception {
+        List<String> ended = new ArrayList<>();
+        List<String> said = whenTheSuccessorEnds(false, ended);
+
+        assertEquals(List.of("end"), ended, "it still gets out of the way");
+        assertEquals(List.of(), said, "but the container is not its to announce: " + said);
+    }
+
+    /** Runs the watcher over a real child process and returns what it wrote, up to the moment it ended. */
+    private static List<String> whenTheSuccessorEnds(boolean containerInit, List<String> ended) throws Exception {
         Process successor = new ProcessBuilder(javaExecutable(), "-cp", System.getProperty("java.class.path"),
-                net.hydra.testing.TestProcess.class.getName(), "echo")
+                net.hydra.testing.TestProcess.class.getName(), "sleep", "60000")
                 .redirectErrorStream(true)
                 .start();
-        List<String> ended = new ArrayList<>();
-        Launcher.endWhenSuccessorEnds(successor, () -> ended.add("end"));
-
-        successor.destroyForcibly();
-        for (int i = 0; i < 100 && ended.isEmpty(); i++) {
-            Thread.sleep(100);
+        java.io.ByteArrayOutputStream said = new java.io.ByteArrayOutputStream();
+        try {
+            Launcher.endWhenSuccessorEnds(successor, containerInit, () -> ended.add("end"),
+                    new java.io.PrintStream(said, true, java.nio.charset.StandardCharsets.UTF_8));
+            successor.destroyForcibly();
+            for (int i = 0; i < 100 && ended.isEmpty(); i++) {
+                Thread.sleep(100);
+            }
+        } finally {
+            successor.destroyForcibly();
         }
-        assertEquals(List.of("end"), ended, "a container with no core behind it must end");
+        return said.toString(java.nio.charset.StandardCharsets.UTF_8).lines()
+                .filter(line -> !line.isBlank()).toList();
     }
 
     private static String javaExecutable() {

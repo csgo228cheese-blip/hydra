@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.9.
+HYDRA Core 1.1.10.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -97,7 +97,9 @@ java -jar hydra-core.jar
 
 The first start prints what it decided to standard output, which is the console the host shows: the
 panel's address, the child JVM it found, and, when no owner is configured, a generated password to sign
-in with. Servers then live in `instances/<id>/` and the core's state in `runtime/`.
+in with. That password is printed on that boot and never again; from then on it lives only in
+`hydra-config.json`, and the console shows where it is kept rather than the password itself. Servers then
+live in `instances/<id>/` and the core's state in `runtime/`.
 
 ## Configuration
 
@@ -224,7 +226,9 @@ binds the same port, and it takes every running server over through the pid file
 behind. Its console is read from the log file the server writes anyway, and its commands go over RCON,
 so a player never sees the update. The old process stays resident as the container's keeper, because
 the container dies with it, and it hands the console on: every line typed into the hosting panel goes to
-the core that actually runs the servers, and the container ends when that core does.
+the core that actually runs the servers, and the container ends when that core does. Only the process the
+host started announces that ending; a keeper created by a handover is itself a successor with its own
+watcher above it, so it goes quietly and the line is printed once, however many updates came before.
 
 That console, though, belongs to the process the container started, so it is always one build behind the
 core being read. A core older than 1.1.3 (which is when the keeper began passing lines on) ignores what is

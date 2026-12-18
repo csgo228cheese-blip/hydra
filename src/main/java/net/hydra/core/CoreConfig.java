@@ -465,8 +465,11 @@ public record CoreConfig(
      * Why the previous core's credentials were not taken over, when they were not.
      *
      * <p>The one thing an operator must not have to guess: their old username and password no longer work,
-     * and the console has to say so, name the reason, and point at the account it printed instead. Silence
-     * here is a person staring at "these credentials do not match our records" with no way forward.
+     * and the console has to say so and point at the account it printed instead. Silence here is a person
+     * staring at "these credentials do not match our records" with no way forward.
+     *
+     * <p>The password itself is never written out: this line is shown on a hosting console that gets
+     * screenshotted, and the operator already knows the password they are typing. Only the reason is said.
      */
     public static Optional<String> legacyRejection(Path legacyConfigFile) {
         if (legacyConfigFile == null || !Files.isRegularFile(legacyConfigFile)) {
@@ -482,9 +485,9 @@ public record CoreConfig(
             }
             String reason = password.equalsIgnoreCase(LEGACY_DEFAULT_PASSWORD)
                     ? "that is the password the previous build shipped with"
-                    : "it is shorter than " + MIN_LEGACY_PASSWORD_LENGTH + " characters";
+                    : "its password is shorter than " + MIN_LEGACY_PASSWORD_LENGTH + " characters";
             return Optional.of("the previous " + LEGACY_CONFIG_FILE_NAME + " signs in as <" + user
-                    + "> with <" + password + ">, and it was refused here because " + reason
+                    + ">, and that account was not taken over because " + reason
                     + "; the account to sign in with is the one on the owner line above");
         } catch (IOException | RuntimeException e) {
             return Optional.empty();

@@ -67,6 +67,10 @@ class LauncherTest {
             password = banner.lines().filter(line -> line.contains("owner password"))
                     .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
             assertTrue(banner.contains("wrote " + CoreConfig.CONFIG_FILE_NAME), banner);
+            assertTrue(banner.contains("not printed again"),
+                    "the one password the console shows has to say that it is the only time: " + banner);
+            assertFalse(banner.contains("api keys"),
+                    "a console ends up in screenshots, so it does not advertise what credentials exist: " + banner);
         } finally {
             boot.close();
         }
@@ -89,8 +93,11 @@ class LauncherTest {
 
         Launcher.Boot second = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
         try {
-            assertFalse(String.join("\n", second.banner()).contains("wrote " + CoreConfig.CONFIG_FILE_NAME),
+            String banner = String.join("\n", second.banner());
+            assertFalse(banner.contains("wrote " + CoreConfig.CONFIG_FILE_NAME),
                     "a file that exists is the operator's, and is not ours to rewrite on every boot");
+            assertFalse(banner.contains("owner password"),
+                    "the password is printed on the boot that generated it, and never again: " + banner);
         } finally {
             second.close();
         }
@@ -109,6 +116,8 @@ class LauncherTest {
             assertTrue(banner.contains("IMPORTANT"), banner);
             assertTrue(banner.contains("shipped with"),
                     "the operator has to learn why their old password stopped working: " + banner);
+            assertFalse(banner.contains("with <admin>"),
+                    "the old password is not echoed to a console that gets screenshotted: " + banner);
             assertFalse(banner.contains("owner          : admin (password from"),
                     "the shipped default is not adopted");
             assertTrue(banner.contains("owner password : "), "and a working one is printed instead");
@@ -116,6 +125,32 @@ class LauncherTest {
                     "the port from the previous configuration is still used");
         } finally {
             boot.close();
+        }
+    }
+
+    /**
+     * The refusal is said on the boot that made the decision, not on every boot afterwards.
+     *
+     * <p>Once hydra-config.json exists the previous file is not read at all, so repeating the explanation for ever
+     * is noise on a console the operator screenshots - and it kept the old file's password in view long after it
+     * stopped mattering.
+     */
+    @Test
+    void theRefusalIsNotRepeatedOnceThePanelHasItsOwnConfiguration(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME),
+                "{\"listenPort\":20040,\"adminUser\":\"admin\",\"adminPass\":\"admin\"}");
+        Launcher.Boot first = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        first.close();
+        assertTrue(Files.isRegularFile(dir.resolve(CoreConfig.CONFIG_FILE_NAME)),
+                "the first boot records what it decided");
+
+        Launcher.Boot second = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        try {
+            String banner = String.join("\n", second.banner());
+            assertFalse(banner.contains("IMPORTANT"), "nothing to warn about on a settled panel: " + banner);
+            assertFalse(banner.contains("previous config.json"), banner);
+        } finally {
+            second.close();
         }
     }
 

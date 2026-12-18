@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.9";
+    public static final String VERSION = "1.1.10";
 
     /**
      * One update at a time.
@@ -94,7 +94,7 @@ public final class Launcher {
         // a script is not a terminal.
         System.setOut(net.hydra.core.ColouredConsole.over(System.out));
         String takeover = System.getenv(net.hydra.core.HotUpdate.TAKEOVER_KEY);
-        boolean takingOver = takeover != null && !takeover.isBlank();
+        boolean takingOver = startedByHandover();
         // Everything that references the running core is held in one place, so that a core which has handed
         // its servers over can let go of all of it: a keeper then costs a quiet JVM rather than a whole panel.
         java.util.concurrent.atomic.AtomicReference<Boot> bootRef =
@@ -619,13 +619,33 @@ public final class Launcher {
     }
 
     /**
+     * True when a handover started this process, rather than the host.
+     *
+     * <p>The handover gives its successor the takeover token in the environment; the host never does. That is the
+     * difference between the process the container was opened with and one that inherited a container already kept
+     * alive by the process above it, and only the first one speaks for the container.
+     */
+    static boolean startedByHandover() {
+        String takeover = System.getenv(net.hydra.core.HotUpdate.TAKEOVER_KEY);
+        return takeover != null && !takeover.isBlank();
+    }
+
+    /**
      * Ends this container when the core that took the panel over ends.
      *
      * <p>A keeper exists to keep the container alive for its successor and for nothing else: once the successor is
      * gone there is no panel and no servers, and a container the host still counts as serving - because its main
      * process is alive - is worse than one that ends and is restarted by the host's own policy.
+     *
+     * <p>Only the process the host started speaks for the container. A keeper is itself a successor when a core has
+     * been replaced twice without a restart: its own predecessor is still alive and still watching, so the container
+     * has not ended when the keeper goes. Announcing it from every keeper printed the same line once per update and
+     * claimed an ending that had not happened yet.
+     *
+     * @param containerInit whether this process is the one the host started, rather than a successor keeping it
      */
-    static void endWhenSuccessorEnds(Process successor, Runnable end) {
+    static void endWhenSuccessorEnds(Process successor, boolean containerInit, Runnable end,
+                                     java.io.PrintStream console) {
         Thread watcher = new Thread(() -> {
             try {
                 successor.waitFor();
@@ -636,8 +656,10 @@ public final class Launcher {
                 Thread.currentThread().interrupt();
                 return;
             }
-            System.out.println("[hydra] the core that took the panel over has ended; this container ends with it");
-            System.out.flush();
+            if (containerInit) {
+                console.println("[hydra] the core that took the panel over has ended; this container ends with it");
+                console.flush();
+            }
             end.run();
         }, "hydra-successor-watch");
         watcher.setDaemon(true);
@@ -832,7 +854,7 @@ public final class Launcher {
                 Process child = started.get();
                 if (child != null) {
                     successor.tookOver(child);
-                    endWhenSuccessorEnds(child, () -> System.exit(0));
+                    endWhenSuccessorEnds(child, !startedByHandover(), () -> System.exit(0), System.out);
                 }
                 // Everything this process was is now the successor's: let go of it, so that a keeper costs a
                 // quiet JVM rather than a whole panel. Without this the graph stays reachable from here for ever
@@ -1012,7 +1034,6 @@ public final class Launcher {
                     + " command makes that allowance honest");
         }
         banner.add("  client api     : same port, Authorization: Bearer <key> from Account > API Credentials");
-        banner.add("  api keys       : " + apiKeys.size());
         banner.addAll(adoption.stream().map(note -> "  adoption       : " + note).toList());
         CoreConfig.Owner settled = null;
         try {
@@ -1020,7 +1041,12 @@ public final class Launcher {
         } catch (IOException e) {
             banner.add("  WARNING        : the owner account could not be stored: " + e.getMessage());
         }
-        CoreConfig.legacyRejection(legacyConfigFile).ifPresent(line -> banner.add("  IMPORTANT      : " + line));
+        if (legacyConfig) {
+            // Only while the previous file is the configuration being used. Once hydra-config.json exists the old
+            // one is not read at all, and repeating an explanation of a decision already made - every boot, for
+            // ever - is noise on a console that gets screenshotted.
+            CoreConfig.legacyRejection(legacyConfigFile).ifPresent(line -> banner.add("  IMPORTANT      : " + line));
+        }
         if (!core.recoveryReport().isEmpty()) {
             banner.add("  WARNING        : " + core.recoveryReport());
         }
@@ -1080,9 +1106,11 @@ public final class Launcher {
         Optional<String> generated = users.bootstrapAdminIfEmpty();
         if (generated.isPresent()) {
             banner.add("  owner          : admin");
+            // Shown once and only once. Every later boot reads the account from runtime/users.json and says only
+            // where the password is kept, because this console ends up in screenshots and support tickets.
             banner.add("  owner password : " + generated.get());
-            banner.add("  IMPORTANT      : change this password after signing in; it is written into "
-                    + CoreConfig.CONFIG_FILE_NAME + " as well");
+            banner.add("  IMPORTANT      : it is written into " + CoreConfig.CONFIG_FILE_NAME
+                    + " and is not printed again; change it after signing in");
             return new CoreConfig.Owner("admin", generated.get(), "");
         }
         banner.add("  owner          : see runtime/users.json");

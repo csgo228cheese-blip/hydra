@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.9. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.10. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -164,8 +164,9 @@ Path safety rules (every one of them is enforced by a test):
 
 - **The panel has its own users**, stored in `runtime/users.json`: PBKDF2-HMAC-SHA256 with a
   random salt, never plaintext. On first boot, when no user exists, the core creates `admin` with
-  a generated password and prints it to the console the host shows; the operator changes it in
-  the panel.
+  a generated password, prints it once and writes it into `hydra-config.json`; the operator changes it in
+  the panel. Later boots name where the password is kept and never print it again, and the console never
+  lists credentials - it ends up in screenshots.
 - A login returns a bearer token, kept in `sessionStorage` by the panel and sent on every
   request. No cookies means no CSRF surface; every state-changing route requires the token.
 - The daemon API additionally accepts a **node token** (`Authorization: Bearer <node token>`), so
@@ -174,8 +175,16 @@ Path safety rules (every one of them is enforced by a test):
 - Taking over a volume with no `hydra-config.json` reads the previous core's `config.json` for the
   panel's address and owner account. A stock password (`admin`) or one shorter than eight characters is
   refused and a fresh account is minted instead; the adopted password is hashed into
-  `runtime/users.json` and is never copied anywhere else.- Websocket auth is a JWT (HS256, panel secret) carrying `server_uuid`, `user_uuid` and
-  permission claims; `exp` and the server uuid are both validated.
+  `runtime/users.json` and is never copied anywhere else. Why it was refused is said once, on the boot
+  that reads that file, and the old password is not echoed; once `hydra-config.json` exists the old file
+  is not read at all and the console says nothing about it.
+- Websocket auth is a JWT (HS256, panel secret) carrying `server_uuid`, `user_uuid` and permission
+  claims; `exp` and the server uuid are both validated. The console socket behaves like the daemon's: it
+  pushes statistics every two seconds without being asked, announces `token expiring` inside the last
+  minute and `token expired` afterwards, and accepts a second `auth` on the same socket as a renewal
+  (one pump only), so a panel left open reconnects and keeps working. An expired token of ours is
+  answered `token expired` and the socket stays open; a forged one is answered `jwt error`. Neither
+  closes the socket with a code the interface would never retry.
 - Tokens and panel secrets never reach the log.
 - Disk quota is enforced on write, counted per instance; a backup temporarily counts toward
   the quota that produced it.
@@ -255,6 +264,11 @@ the host started, and a successor is spawned with a pipe of its own that nothing
 keeper forwards every line it reads to the core that runs the servers (a `stop` included, which must stop them
 rather than end the keeper underneath them), and ends the container when that core ends: a keeper with nothing
 behind it is a container the host still counts as serving while no panel answers.
+
+Only the process the host started says that the container ends. A core updated twice without a restart leaves
+a chain of keepers, each watching the one below it; a keeper that was itself a handover has its own predecessor
+still watching, so it ends quietly instead of announcing an ending that has not happened yet (it used to print
+the same line once per update).
 
 The console therefore belongs to whichever process the container itself started, and that is always one build
 behind the core being read. A keeper from before this forwarding existed (anything older than 1.1.3) reads every
