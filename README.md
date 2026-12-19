@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.1.11.
+HYDRA Core 1.2.0.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -270,6 +270,10 @@ says why and carries on serving.
 A release is published from this repository as a tag, a jar built from that tag, and a release whose asset
 is that jar. The version a core reports is `Launcher.VERSION`, and the repository it reads is
 `Updates.DEFAULT_REPOSITORY`.
+
+Version numbers are `x.y.z` with `z` running from 0 to 9: after `1.0.9` comes `1.1.0`, and after `1.1.9`
+comes `1.2.0`. There is never a two-digit last part - the middle number is the step that follows the ninth
+release of the one before, whatever the changes were.
 
 ### From the hosting panel's console
 
