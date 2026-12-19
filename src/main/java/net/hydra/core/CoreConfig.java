@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.TreeSet;
 
 /**
@@ -333,15 +332,6 @@ public record CoreConfig(
 
     public static final String CONFIG_FILE_NAME = "hydra-config.json";
 
-    /** What the orchestrator that came before this one called its configuration file. */
-    public static final String LEGACY_CONFIG_FILE_NAME = "config.json";
-
-    /** The password a fresh install of the previous core shipped with; never adopted. */
-    private static final String LEGACY_DEFAULT_PASSWORD = "admin";
-
-    /** Below this an adopted password is treated as left over, not chosen. */
-    private static final int MIN_LEGACY_PASSWORD_LENGTH = 8;
-
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     public CoreConfig {
@@ -399,13 +389,12 @@ public record CoreConfig(
         Objects.requireNonNull(environment, "environment");
 
         CoreConfig persisted = readIfPresent(file);
-        // A volume that still has the previous core's config.json: its owner account, address and port are
-        // taken over when nothing else says otherwise, so replacing the jar does not also mean writing a
-        // configuration file by hand before the panel can be opened.
+        // One configuration file, hydra-config.json. Anything left in the volume by the orchestrator that came
+        // before is not read: its format and its accounts were its own, and looking at it meant a panel that
+        // silently adopted a port or a password nobody expected it to.
         CoreConfig base = persisted != null ? persisted
-                : legacy(file.resolveSibling(LEGACY_CONFIG_FILE_NAME))
-                        .orElse(new CoreConfig("0.0.0.0", DEFAULT_LISTEN_PORT, DEFAULT_PRIMARY_PORT, 0, List.of(), "",
-                                "", Owner.NONE, Email.DISABLED, ""));
+                : new CoreConfig("0.0.0.0", DEFAULT_LISTEN_PORT, DEFAULT_PRIMARY_PORT, 0, List.of(), "",
+                        "", Owner.NONE, Email.DISABLED, "");
 
         Integer primaryPort = portFromEnvironment(environment, "SERVER_PORT", "PORT");
         Integer listenPort = portFromEnvironment(environment, "HYDRA_LISTEN_PORT");
@@ -432,92 +421,6 @@ public record CoreConfig(
                 autoUpdate != null ? autoUpdate : base.autoUpdate(),
                 checkFromEnvironment != null ? checkFromEnvironment : base.updateCheck(),
                 interval != null ? interval : base.updateIntervalMinutes());
-    }
-
-    /**
-     * The previous core's configuration, as far as it can still be used.
-     *
-     * <p>Only the parts that decide "can the operator get in, and on which address": its owner account,
-     * its bind address and its port. The password is taken only if it is a password - the stock default
-     * and anything too short to be one are ignored, and a fresh account is minted instead. A migration is
-     * not allowed to be the reason a panel keeps a password of "admin".
-     */
-    private static Optional<CoreConfig> legacy(Path file) {
-        if (!Files.isRegularFile(file)) {
-            return Optional.empty();
-        }
-        try {
-            JsonObject parsed = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8))
-                    .getAsJsonObject();
-            String host = text(parsed, "listenHost");
-            int port = number(parsed, "listenPort", DEFAULT_LISTEN_PORT);
-            Owner owner = usable(text(parsed, "adminUser"), text(parsed, "adminPass"))
-                    ? new Owner(text(parsed, "adminUser"), text(parsed, "adminPass"), text(parsed, "adminEmail"))
-                    : Owner.NONE;
-            return Optional.of(new CoreConfig(host.isBlank() ? "0.0.0.0" : host, port, DEFAULT_PRIMARY_PORT,
-                    0, List.of(), "", "", owner, Email.DISABLED, text(parsed, "publicBaseUrl")));
-        } catch (IOException | RuntimeException e) {
-            return Optional.empty();
-        }
-    }
-
-    /**
-     * Why the previous core's credentials were not taken over, when they were not.
-     *
-     * <p>The one thing an operator must not have to guess: their old username and password no longer work,
-     * and the console has to say so and point at the account it printed instead. Silence here is a person
-     * staring at "these credentials do not match our records" with no way forward.
-     *
-     * <p>The password itself is never written out: this line is shown on a hosting console that gets
-     * screenshotted, and the operator already knows the password they are typing. Only the reason is said.
-     */
-    public static Optional<String> legacyRejection(Path legacyConfigFile) {
-        if (legacyConfigFile == null || !Files.isRegularFile(legacyConfigFile)) {
-            return Optional.empty();
-        }
-        try {
-            JsonObject parsed = JsonParser.parseString(Files.readString(legacyConfigFile, StandardCharsets.UTF_8))
-                    .getAsJsonObject();
-            String user = text(parsed, "adminUser");
-            String password = text(parsed, "adminPass");
-            if (user.isBlank() || password.isBlank() || usable(user, password)) {
-                return Optional.empty();
-            }
-            String reason = password.equalsIgnoreCase(LEGACY_DEFAULT_PASSWORD)
-                    ? "that is the password the previous build shipped with"
-                    : "its password is shorter than " + MIN_LEGACY_PASSWORD_LENGTH + " characters";
-            return Optional.of("the previous " + LEGACY_CONFIG_FILE_NAME + " signs in as <" + user
-                    + ">, and that account was not taken over because " + reason
-                    + "; the account to sign in with is the one on the owner line above");
-        } catch (IOException | RuntimeException e) {
-            return Optional.empty();
-        }
-    }
-
-    /** True when the previous core's credentials are a real choice rather than a shipped default. */
-    private static boolean usable(String user, String password) {
-        return user != null && !user.isBlank()
-                && password != null
-                && password.length() >= MIN_LEGACY_PASSWORD_LENGTH
-                && !password.equalsIgnoreCase(LEGACY_DEFAULT_PASSWORD);
-    }
-
-    private static String text(JsonObject object, String field) {
-        com.google.gson.JsonElement value = object.get(field);
-        return value == null || value.isJsonNull() ? "" : value.getAsString();
-    }
-
-    private static int number(JsonObject object, String field, int fallback) {
-        com.google.gson.JsonElement value = object.get(field);
-        if (value == null || value.isJsonNull()) {
-            return fallback;
-        }
-        try {
-            int parsed = value.getAsInt();
-            return parsed >= 1 && parsed <= 65535 ? parsed : fallback;
-        } catch (RuntimeException e) {
-            return fallback;
-        }
     }
 
     private static CoreConfig readIfPresent(Path file) throws IOException {

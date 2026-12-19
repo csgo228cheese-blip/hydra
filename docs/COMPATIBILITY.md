@@ -1,6 +1,6 @@
 # What works, and what cannot
 
-HYDRA Core 1.1.10.
+HYDRA Core 1.1.11.
 
 The panel is **the Pterodactyl interface's own built assets**, served from inside the jar and fed by
 this core: console, power, live graphs, file manager, subusers with per-server permissions, startup
@@ -97,11 +97,11 @@ the startup report says so when it differs from the record; the panel's startup 
 other version instead of quietly running the server on something else. A server keeps listening where
 it listened, so a setup that worked keeps working.
 
-With no `hydra-config.json`, the previous core's `config.json` supplies the panel's bind address, port
-and owner account, so the same credentials open the same panel - unless the password is the stock one
-the old build shipped with, which is refused. What does not carry over is the rest of the panel's
-accounts (`runtime/users.json` is this core's own), two-factor settings, and the previous core's
-marketplace data.
+The previous core's `config.json` is not read at all: the panel reads `hydra-config.json` and nothing else, so
+its bind address, its port and its owner account are this core's own from the first boot. A missing
+`hydra-config.json` is written on the next start with the settings in use - with a generated owner password
+when there is no account yet, and without one when the accounts already live in `runtime/users.json`. The
+panel's accounts (`runtime/users.json`), two-factor settings and marketplace data are this core's own too.
 
 PaperMC's old API answers `410 sunset`; anything still pointing at it is broken, including most
 guides. The live one is `fill.papermc.io/v3`.

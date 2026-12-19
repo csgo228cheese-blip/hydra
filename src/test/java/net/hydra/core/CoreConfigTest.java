@@ -168,59 +168,22 @@ class CoreConfigTest {
         assertThrows(IllegalArgumentException.class, () -> new CoreConfig("0.0.0.0", 8080, 25565, 0, List.of(0), "", ""));
     }
 
+    /**
+     * The old orchestrator's config.json is not read at all: one configuration file, hydra-config.json.
+     *
+     * <p>Its format and its accounts belonged to another program, and reading it meant a panel that silently
+     * adopted a port or a password nobody expected it to.
+     */
     @Test
-    void thePreviousCoresConfigIsUsedWhenThereIsNoHydraConfig(@TempDir Path dir) throws IOException {
+    void thePreviousCoresConfigIsNotReadAtAll(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("config.json"), """
                 {"listenHost":"0.0.0.0","listenPort":8083,"adminUser":"operator",
-                 "adminPass":"a real password","adminEmail":"c@example.com",
-                 "github":{"clientId":""},"mysql":{"host":"127.0.0.1"}}
+                 "adminPass":"a real password","adminEmail":"c@example.com"}
                 """);
 
         CoreConfig config = CoreConfig.load(dir.resolve("hydra-config.json"), NO_ENV);
 
-        assertEquals(8083, config.listenPort(), "the port the old panel answered on");
-        assertEquals("operator", config.owner().username());
-        assertEquals("a real password", config.owner().password(),
-                "so replacing the jar does not also mean writing a configuration file before signing in");
-        assertEquals("c@example.com", config.owner().email());
-        assertTrue(config.owner().isConfigured());
-    }
-
-    @Test
-    void aShippedDefaultPasswordIsNeverAdopted(@TempDir Path dir) throws IOException {
-        Files.writeString(dir.resolve("config.json"), """
-                {"listenPort":8080,"adminUser":"admin","adminPass":"admin"}
-                """);
-
-        CoreConfig config = CoreConfig.load(dir.resolve("hydra-config.json"), NO_ENV);
-
-        assertFalse(config.owner().isConfigured(),
-                "a migration must not be the reason a panel keeps the password the old build shipped with");
-        Files.writeString(dir.resolve("config.json"), "{\"adminUser\":\"operator\",\"adminPass\":\"short\"}");
-        assertFalse(CoreConfig.load(dir.resolve("hydra-config.json"), NO_ENV).owner().isConfigured(),
-                "and neither when it is too short to have been chosen");
-    }
-
-    @Test
-    void hydraConfigWinsOverThePreviousOne(@TempDir Path dir) throws IOException {
-        Files.writeString(dir.resolve("config.json"), "{\"listenPort\":8083,\"adminUser\":\"old\",\"adminPass\":\"old password\"}");
-        new CoreConfig("0.0.0.0", 9000, 25565, 0, List.of(), "", "")
-                .withOwner(new CoreConfig.Owner("new", "new password"))
-                .save(dir.resolve("hydra-config.json"));
-
-        CoreConfig config = CoreConfig.load(dir.resolve("hydra-config.json"), NO_ENV);
-
-        assertEquals(9000, config.listenPort());
-        assertEquals("new", config.owner().username());
-    }
-
-    @Test
-    void anUnreadablePreviousConfigIsIgnoredRatherThanFatal(@TempDir Path dir) throws IOException {
-        Files.writeString(dir.resolve("config.json"), "{ not json");
-
-        CoreConfig config = CoreConfig.load(dir.resolve("hydra-config.json"), NO_ENV);
-
-        assertEquals(8080, config.listenPort());
-        assertFalse(config.owner().isConfigured());
+        assertEquals(8080, config.listenPort(), "the default port, not the old file's");
+        assertFalse(config.owner().isConfigured(), "and no account is taken from it");
     }
 }

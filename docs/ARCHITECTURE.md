@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.1.10. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.1.11. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -166,18 +166,17 @@ Path safety rules (every one of them is enforced by a test):
   random salt, never plaintext. On first boot, when no user exists, the core creates `admin` with
   a generated password, prints it once and writes it into `hydra-config.json`; the operator changes it in
   the panel. Later boots name where the password is kept and never print it again, and the console never
-  lists credentials - it ends up in screenshots.
+  lists credentials - it ends up in screenshots. `hydra-config.json` is the only configuration file: the
+  previous core's `config.json` is not read at all. If `hydra-config.json` is missing, it is written on the
+  next boot with the settings in use and without an owner whose password the panel cannot know (accounts
+  stay in `runtime/users.json`).
 - A login returns a bearer token, kept in `sessionStorage` by the panel and sent on every
   request. No cookies means no CSRF surface; every state-changing route requires the token.
 - The daemon API additionally accepts a **node token** (`Authorization: Bearer <node token>`), so
   an external Pterodactyl panel can act as an administrator (`POST /api/update` persists it).
 - File downloads/uploads use signed, expiring URLs, the way Wings does.
-- Taking over a volume with no `hydra-config.json` reads the previous core's `config.json` for the
-  panel's address and owner account. A stock password (`admin`) or one shorter than eight characters is
-  refused and a fresh account is minted instead; the adopted password is hashed into
-  `runtime/users.json` and is never copied anywhere else. Why it was refused is said once, on the boot
-  that reads that file, and the old password is not echoed; once `hydra-config.json` exists the old file
-  is not read at all and the console says nothing about it.
+- Taking over a volume from the previous core takes its servers (see section 3) and nothing else from it:
+  its `config.json`, its accounts and its settings are not read.
 - Websocket auth is a JWT (HS256, panel secret) carrying `server_uuid`, `user_uuid` and permission
   claims; `exp` and the server uuid are both validated. The console socket behaves like the daemon's: it
   pushes statistics every two seconds without being asked, announces `token expiring` inside the last

@@ -42,7 +42,7 @@ import net.hydra.panel.WebAssets;
 public final class Launcher {
 
     public static final String NAME = "HYDRA Core";
-    public static final String VERSION = "1.1.10";
+    public static final String VERSION = "1.1.11";
 
     /**
      * One update at a time.
@@ -991,13 +991,6 @@ public final class Launcher {
         banner.add(NAME + " " + VERSION);
         banner.add("  root           : " + root);
         Path configFile = root.resolve(CoreConfig.CONFIG_FILE_NAME);
-        Path legacyConfigFile = root.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME);
-        boolean legacyConfig = !java.nio.file.Files.isRegularFile(configFile)
-                && java.nio.file.Files.isRegularFile(legacyConfigFile);
-        if (legacyConfig) {
-            banner.add("  configuration  : no " + CoreConfig.CONFIG_FILE_NAME + "; the previous core's "
-                    + CoreConfig.LEGACY_CONFIG_FILE_NAME + " is being used for the address and the owner");
-        }
         // Asking the internet what our address is, is a boot-time question: an operator needs an address to
         // open, and no request should ever wait on somebody else's server to render a page.
         String address = addresses == null ? "" : addresses.resolve(config.publicAddress(), environment);
@@ -1037,15 +1030,9 @@ public final class Launcher {
         banner.addAll(adoption.stream().map(note -> "  adoption       : " + note).toList());
         CoreConfig.Owner settled = null;
         try {
-            settled = settleAccount(config, users, legacyConfig, banner);
+            settled = settleAccount(config, users, banner);
         } catch (IOException e) {
             banner.add("  WARNING        : the owner account could not be stored: " + e.getMessage());
-        }
-        if (legacyConfig) {
-            // Only while the previous file is the configuration being used. Once hydra-config.json exists the old
-            // one is not read at all, and repeating an explanation of a decision already made - every boot, for
-            // ever - is noise on a console that gets screenshotted.
-            CoreConfig.legacyRejection(legacyConfigFile).ifPresent(line -> banner.add("  IMPORTANT      : " + line));
         }
         if (!core.recoveryReport().isEmpty()) {
             banner.add("  WARNING        : " + core.recoveryReport());
@@ -1059,15 +1046,20 @@ public final class Launcher {
         if (!invites.recoveryReport().isEmpty()) {
             banner.add("  WARNING        : " + invites.recoveryReport());
         }
-        if (!java.nio.file.Files.isRegularFile(configFile) && settled != null) {
+        if (!java.nio.file.Files.isRegularFile(configFile)) {
             // The operator asked the panel to remember what it decided, not to say it once and forget it.
+            // Written whenever the file is missing, whatever the accounts look like: a configuration file that
+            // was deleted is back on the next boot, and a panel that kept its accounts in runtime/users.json is
+            // not left without one for ever. With no account at all the generated owner goes in; with accounts
+            // already there the owner stays in that file, because the panel keeps only the password's hash.
             try {
-                config.withOwner(settled)
+                config.withOwner(settled != null ? settled : config.owner())
                         .withPublicAddress(config.publicAddress())
                         .save(configFile);
-                banner.add("  configuration  : wrote " + CoreConfig.CONFIG_FILE_NAME
-                        + " with the settings in use (the owner password in it created the account; the panel"
-                        + " owns it from now on)");
+                banner.add("  configuration  : wrote " + CoreConfig.CONFIG_FILE_NAME + " with the settings in use "
+                        + (settled != null
+                                ? "(the owner password in it created the account; the panel owns it from now on)"
+                                : "(the accounts stay in runtime/users.json)"));
             } catch (IOException e) {
                 banner.add("  WARNING        : " + CoreConfig.CONFIG_FILE_NAME + " could not be written: "
                         + e.getMessage());
@@ -1092,15 +1084,18 @@ public final class Launcher {
      * <p>Credentials named in the configuration are applied to the stored account (hashed, never kept as
      * plaintext in the user file); with no configuration a fresh administrator is created with a generated
      * password, printed once here and written into the new configuration file so it is not only in a log.
+     *
+     * <p>When accounts already exist but the configuration names no owner, the owner account is read from
+     * runtime/users.json and named in the banner: its password is whatever was set in the panel, now hashed,
+     * and there is nothing to print.
      */
-    private static CoreConfig.Owner settleAccount(CoreConfig config, UserStore users, boolean fromLegacyConfig,
+    private static CoreConfig.Owner settleAccount(CoreConfig config, UserStore users,
                                                   List<String> banner) throws IOException {
-        String source = fromLegacyConfig ? "the previous core's " + CoreConfig.LEGACY_CONFIG_FILE_NAME
-                : CoreConfig.CONFIG_FILE_NAME;
         if (config.owner().isConfigured()) {
             UserStore.User owner = users.ensureOwner(config.owner().username(), config.owner().email(),
                     config.owner().password());
-            banner.add("  owner          : " + owner.username() + " (password from " + source + ")");
+            banner.add("  owner          : " + owner.username() + " (password from " + CoreConfig.CONFIG_FILE_NAME
+                    + ")");
             return new CoreConfig.Owner(owner.username(), config.owner().password(), owner.email());
         }
         Optional<String> generated = users.bootstrapAdminIfEmpty();
@@ -1113,7 +1108,14 @@ public final class Launcher {
                     + " and is not printed again; change it after signing in");
             return new CoreConfig.Owner("admin", generated.get(), "");
         }
-        banner.add("  owner          : see runtime/users.json");
+        Optional<UserStore.User> existing = users.all().stream()
+                .filter(UserStore.User::owner)
+                .findFirst()
+                .or(() -> users.all().stream().filter(UserStore.User::isAdmin).findFirst());
+        banner.add("  owner          : " + existing
+                .map(user -> user.username()
+                        + " (account in runtime/users.json; the password is the one set in the panel)")
+                .orElse("see runtime/users.json"));
         return null;
     }
 

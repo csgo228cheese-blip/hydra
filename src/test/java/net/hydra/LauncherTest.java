@@ -104,51 +104,65 @@ class LauncherTest {
         assertEquals(before, Files.readString(file));
     }
 
+    /**
+     * The old orchestrator's config.json is not read at all.
+     *
+     * <p>It is a different program's file: its accounts lived in its own database and its settings meant
+     * different things. The panel reads hydra-config.json and nothing else, so a volume with an old file in it
+     * boots exactly like an empty one.
+     */
     @Test
-    void credentialsThePreviousCoreShippedWithAreRefusedAndSaidSoInTheLog(@TempDir Path dir) throws Exception {
-        Files.writeString(dir.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME),
+    void thePreviousCoresConfigFileIsNotRead(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("config.json"),
                 "{\"listenPort\":20040,\"adminUser\":\"admin\",\"adminPass\":\"admin\"}");
 
-        Launcher.Boot boot = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        Launcher.Boot boot = Launcher.boot(Map.of(), dir, NO_ADDRESS);
         try {
             String banner = String.join("\n", boot.banner());
 
-            assertTrue(banner.contains("IMPORTANT"), banner);
-            assertTrue(banner.contains("shipped with"),
-                    "the operator has to learn why their old password stopped working: " + banner);
-            assertFalse(banner.contains("with <admin>"),
-                    "the old password is not echoed to a console that gets screenshotted: " + banner);
-            assertFalse(banner.contains("owner          : admin (password from"),
-                    "the shipped default is not adopted");
-            assertTrue(banner.contains("owner password : "), "and a working one is printed instead");
-            assertTrue(banner.contains("panel          : port 20040"),
-                    "the port from the previous configuration is still used");
+            assertFalse(banner.contains("previous"), "nothing is taken over from the old file: " + banner);
+            assertTrue(banner.contains("panel          : port 8080"), banner);
+            assertTrue(banner.contains("owner password : "), "a fresh account is created instead: " + banner);
+            assertTrue(Files.isRegularFile(dir.resolve(CoreConfig.CONFIG_FILE_NAME)), banner);
         } finally {
             boot.close();
         }
     }
 
     /**
-     * The refusal is said on the boot that made the decision, not on every boot afterwards.
+     * A configuration file that went missing is created again on the next boot, even with accounts in place.
      *
-     * <p>Once hydra-config.json exists the previous file is not read at all, so repeating the explanation for ever
-     * is noise on a console the operator screenshots - and it kept the old file's password in view long after it
-     * stopped mattering.
+     * <p>Deleting hydra-config.json must not leave the panel without one for ever: it is written back with the
+     * settings in use. The password is not in it, because only its hash is kept in runtime/users.json - and the
+     * account keeps working with the password it was given.
      */
     @Test
-    void theRefusalIsNotRepeatedOnceThePanelHasItsOwnConfiguration(@TempDir Path dir) throws Exception {
-        Files.writeString(dir.resolve(CoreConfig.LEGACY_CONFIG_FILE_NAME),
-                "{\"listenPort\":20040,\"adminUser\":\"admin\",\"adminPass\":\"admin\"}");
-        Launcher.Boot first = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
-        first.close();
-        assertTrue(Files.isRegularFile(dir.resolve(CoreConfig.CONFIG_FILE_NAME)),
-                "the first boot records what it decided");
+    void aMissingConfigurationFileIsWrittenAgainEvenWhenAccountsExist(@TempDir Path dir) throws Exception {
+        Launcher.Boot first = Launcher.boot(Map.of(), dir, NO_ADDRESS);
+        String password;
+        try {
+            String banner = String.join("\n", first.banner());
+            password = banner.lines().filter(line -> line.contains("owner password"))
+                    .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
+        } finally {
+            first.close();
+        }
+        Path file = dir.resolve(CoreConfig.CONFIG_FILE_NAME);
+        assertTrue(Files.deleteIfExists(file));
 
-        Launcher.Boot second = Launcher.boot(Map.of(), dir, (configured, environment) -> "");
+        Launcher.Boot second = Launcher.boot(Map.of(), dir, NO_ADDRESS);
         try {
             String banner = String.join("\n", second.banner());
-            assertFalse(banner.contains("IMPORTANT"), "nothing to warn about on a settled panel: " + banner);
-            assertFalse(banner.contains("previous config.json"), banner);
+            assertTrue(Files.isRegularFile(file), "the configuration file is created again");
+            assertTrue(banner.contains("wrote " + CoreConfig.CONFIG_FILE_NAME), banner);
+            assertFalse(banner.contains("owner password"), "the account exists, nothing new to print: " + banner);
+            assertTrue(banner.contains("owner          : admin (account in runtime/users.json"), banner);
+            CoreConfig written = CoreConfig.load(file, Map.of());
+            assertFalse(written.owner().isConfigured(),
+                    "the file does not pretend to hold a password it cannot know");
+            UserStore users = new UserStore(dir.resolve("runtime").resolve("users.json"));
+            assertTrue(users.verifyCredentials("admin", password),
+                    "and the account still signs in with the password it was given");
         } finally {
             second.close();
         }
