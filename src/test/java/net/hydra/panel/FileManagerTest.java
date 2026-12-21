@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gson.JsonObject;
 import java.net.http.HttpResponse;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -82,6 +83,77 @@ class FileManagerTest {
         assertEquals(204, write.statusCode(), write.body());
 
         assertEquals("motd=new", Files.readString(file));
+    }
+
+    /**
+     * The editor sends UTF-8 with a plain {@code text/plain} header; the core has to read it as UTF-8.
+     *
+     * <p>Reading it through the servlet's default charset (ISO-8859-1 for text without a charset) and writing
+     * the result back as UTF-8 doubled every non-ASCII character - "Привет" was saved as "ÐŸÑ€Ð¸Ð²ÐµÑ‚".
+     */
+    @Test
+    void textTheEditorSendsIsStoredAsUtf8(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+        Path file = panel.core().instanceDirectory("survival").resolve("motd.txt");
+
+        HttpResponse<String> write = panel.send("POST",
+                "/api/client/servers/survival/files/write?file=%2Fmotd.txt", "motd=Привет, мир", "text/plain");
+
+        assertEquals(204, write.statusCode(), write.body());
+        assertEquals("motd=Привет, мир", Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals("motd=Привет, мир",
+                panel.get("/api/client/servers/survival/files/contents?file=%2Fmotd.txt").body(),
+                "and the editor gets back what it typed");
+    }
+
+    @Test
+    void aFileInAnotherCharacterSetIsReadAndSavedInIt(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+        Path file = panel.core().instanceDirectory("survival").resolve("server.properties");
+        Files.write(file, "motd=Привет".getBytes(Charset.forName("windows-1251")));
+
+        HttpResponse<String> asUtf8 = panel.get(
+                "/api/client/servers/survival/files/contents?file=%2Fserver.properties");
+        assertEquals(422, asUtf8.statusCode(), "UTF-8 is the default, and these bytes are not UTF-8");
+        assertTrue(asUtf8.body().contains("windows-1251"),
+                "the refusal names what to choose instead: " + asUtf8.body());
+
+        HttpResponse<String> read = panel.get(
+                "/api/client/servers/survival/files/contents?file=%2Fserver.properties&encoding=windows-1251");
+        assertEquals(200, read.statusCode(), read.body());
+        assertEquals("motd=Привет", read.body());
+
+        HttpResponse<String> write = panel.send("POST",
+                "/api/client/servers/survival/files/write?file=%2Fserver.properties&encoding=windows-1251",
+                "motd=Пока", "text/plain");
+        assertEquals(204, write.statusCode(), write.body());
+        assertEquals("motd=Пока",
+                new String(Files.readAllBytes(file), Charset.forName("windows-1251")),
+                "the file stays in the character set it was written in");
+    }
+
+    @Test
+    void anUnknownEncodingAndACharacterItCannotHoldAreRefused(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("survival");
+        panel.loginAsOwner();
+        Path file = panel.core().instanceDirectory("survival").resolve("motd.txt");
+
+        HttpResponse<String> unknown = panel.get(
+                "/api/client/servers/survival/files/contents?file=%2Fmotd.txt&encoding=cp1251");
+        assertEquals(422, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("windows-1251"), unknown.body());
+
+        HttpResponse<String> unmappable = panel.send("POST",
+                "/api/client/servers/survival/files/write?file=%2Fmotd.txt&encoding=windows-1251",
+                "hi \uD83D\uDE00", "text/plain");
+        assertEquals(422, unmappable.statusCode(), unmappable.body());
+        assertTrue(unmappable.body().contains("cannot store"), unmappable.body());
+        assertFalse(Files.exists(file), "nothing is written when a character would be lost");
     }
 
     @Test

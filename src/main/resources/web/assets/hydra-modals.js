@@ -1536,12 +1536,227 @@
         });
         document.body.appendChild(button);
     }
+    // ------------------------------------------------------------------ file editor encoding
+
+    /**
+     * The character set the file editor reads and writes, chosen next to its Save button.
+     *
+     * <p>The panel's own editor always speaks UTF-8 to the browser: the core sends it the decoded text and gets
+     * text back to encode. A file written in another character set therefore has to be named, or it is shown as
+     * mojibake and saved as bytes of the wrong set. The choice is kept for each file in the browser's local
+     * storage - UTF-8 until something else is picked - and travels to the core as the `encoding` query parameter
+     * of the two requests the compiled editor makes. The bundle is not ours to rebuild, so the parameter is
+     * added as each of those requests is opened.
+     */
+    var ENCODINGS = [
+        { id: 'utf-8', label: 'UTF-8' },
+        { id: 'utf-8-bom', label: 'UTF-8 with BOM' },
+        { id: 'windows-1251', label: 'Windows-1251' },
+        { id: 'windows-1252', label: 'Windows-1252' },
+        { id: 'iso-8859-1', label: 'ISO-8859-1' },
+        { id: 'koi8-r', label: 'KOI8-R' },
+        { id: 'ibm866', label: 'IBM866' },
+        { id: 'utf-16le', label: 'UTF-16 LE' },
+        { id: 'utf-16be', label: 'UTF-16 BE' }
+    ];
+    var DEFAULT_ENCODING = 'utf-8';
+    /** What the select on the open editor page says; reads take the stored value for the file instead. */
+    var encodingChoice = DEFAULT_ENCODING;
+
+    function sameEncoding(value) {
+        for (var i = 0; i < ENCODINGS.length; i++) {
+            if (ENCODINGS[i].id === value) {
+                return value;
+            }
+        }
+        return DEFAULT_ENCODING;
+    }
+
+    function encodingLabel(id) {
+        for (var i = 0; i < ENCODINGS.length; i++) {
+            if (ENCODINGS[i].id === id) {
+                return ENCODINGS[i].label;
+            }
+        }
+        return id;
+    }
+
+    /** Where the editor is and which file has it open; a new file has no name yet, so its key is the folder. */
+    function editorLocation() {
+        var match = /^\/server\/([^/]+)\/files\/(edit|new)(?:\/|$)/.exec(window.location.pathname);
+        if (!match) {
+            return null;
+        }
+        var hash = window.location.hash || '';
+        var file = hash.charAt(0) === '#' ? hash.substring(1) : hash;
+        try {
+            file = decodeURIComponent(file);
+        } catch (ignored) {
+            // A hash that is not valid percent-encoding is still the path the interface opened.
+        }
+        var server = decodeURIComponent(match[1]);
+        return {
+            server: server,
+            action: match[2],
+            file: file,
+            key: match[2] === 'new' ? '\u0000new:' + file : file.replace(/^\/+/, '')
+        };
+    }
+
+    function encodingStorageKey(server, key) {
+        return 'hydra-file-encoding:' + server + ':' + key;
+    }
+
+    function storedEncoding(server, key) {
+        try {
+            return sameEncoding(window.localStorage.getItem(encodingStorageKey(server, key)));
+        } catch (ignored) {
+            return DEFAULT_ENCODING;
+        }
+    }
+
+    function storeEncoding(server, key, encoding) {
+        try {
+            window.localStorage.setItem(encodingStorageKey(server, key), encoding);
+        } catch (ignored) {
+            // Private mode or a full store: the choice still holds for this page.
+        }
+    }
+
+    function queryValue(url, wanted) {
+        var query = url.indexOf('?') >= 0 ? url.substring(url.indexOf('?') + 1) : '';
+        var parts = query.split('&');
+        for (var i = 0; i < parts.length; i++) {
+            var pair = parts[i].split('=');
+            if (decodeURIComponent(pair[0]) === wanted) {
+                return decodeURIComponent((pair.slice(1).join('=') || '').replace(/\+/g, ' '));
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Adds the encoding to the editor's read and write requests as they are opened.
+     *
+     * <p>A read asks for what is stored for that file (UTF-8 unless somebody chose otherwise); a write asks for
+     * the select's current choice and records it for the file it wrote, so the page the editor navigates to
+     * after creating a file reads it back in the same character set.
+     */
+    function patchEditorRequests() {
+        var open = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url) {
+            var args = Array.prototype.slice.call(arguments);
+            var text = String(url);
+            var match = /\/api\/client\/servers\/([^/]+)\/files\/(contents|write)(?:\?|$)/.exec(text);
+            if (match) {
+                var server = decodeURIComponent(match[1]);
+                var kind = match[2];
+                var file = queryValue(text, 'file').replace(/^\/+/, '');
+                var encoding = kind === 'write' ? sameEncoding(encodingChoice) : storedEncoding(server, file);
+                if (kind === 'write') {
+                    storeEncoding(server, file, encoding);
+                }
+                args[1] = text + (text.indexOf('?') >= 0 ? '&' : '?') + 'encoding=' + encodeURIComponent(encoding);
+            }
+            return open.apply(this, args);
+        };
+    }
+
+    function installFileEditorEncoding() {
+        var where = editorLocation();
+        var existing = document.getElementById('hydra-encoding');
+        if (!where) {
+            if (existing) {
+                existing.parentNode.removeChild(existing);
+            }
+            return;
+        }
+        var route = window.location.pathname + window.location.hash;
+        if (existing && existing.getAttribute('data-route') === route) {
+            // The page container renders a moment after the first pass, so a bar placed in the page's outer element
+            // has to move into it once it exists: it belongs with the file's breadcrumbs, at the page's own margin.
+            var home = document.querySelector('[class*="ContentContainer"]');
+            if (!home || existing.parentElement === home) {
+                return;
+            }
+            home.insertBefore(existing, home.firstChild);
+            return;
+        }
+        if (existing) {
+            existing.parentNode.removeChild(existing);
+        }
+        var buttons = document.querySelectorAll('button');
+        var anchor = null;
+        for (var i = 0; i < buttons.length; i++) {
+            var text = (buttons[i].textContent || '').trim();
+            if (text === 'Save Content' || text === 'Create File') {
+                anchor = buttons[i];
+                break;
+            }
+        }
+        var row = anchor && anchor.parentElement && anchor.parentElement.parentElement;
+        // When the file cannot be read in the chosen encoding the editor shows only an error screen, with no Save
+        // button to hang the bar on: the bar still belongs there - it is the way to choose the right encoding -
+        // so it goes at the top of the page content, the same container the editor itself lives in.
+        var page = document.querySelector('[class*="ContentContainer"]');
+        var chosen = storedEncoding(where.server, where.key);
+        encodingChoice = chosen;
+        var bar = element('div', '');
+        bar.id = 'hydra-encoding';
+        bar.setAttribute('data-route', route);
+        bar.setAttribute('style', 'display:flex;align-items:center;gap:.75rem;margin:1rem 0;font-size:.85rem;'
+                + 'color:#9ca3af');
+        var caption = element('label', '', 'File encoding');
+        caption.setAttribute('for', 'hydra-encoding-select');
+        var select = element('select', '');
+        select.id = 'hydra-encoding-select';
+        select.setAttribute('style', 'background:#1f2937;color:#e5e7eb;border:1px solid #374151;'
+                + 'border-radius:.25rem;padding:.25rem .5rem');
+        ENCODINGS.forEach(function (encoding) {
+            var option = element('option', '', encoding.label);
+            option.value = encoding.id;
+            select.appendChild(option);
+        });
+        select.value = chosen;
+        var note = element('span', '', where.action === 'new'
+                ? 'The file is written in this encoding; UTF-8 is the default.'
+                : 'Another encoding re-reads the file from disk.');
+        note.setAttribute('style', 'color:#6b7280');
+        select.addEventListener('change', function () {
+            var wanted = sameEncoding(select.value);
+            if (where.action === 'new') {
+                encodingChoice = wanted;
+                storeEncoding(where.server, where.key, wanted);
+                return;
+            }
+            if (!window.confirm('Re-read this file as ' + encodingLabel(wanted) + '? Unsaved changes are lost.')) {
+                select.value = chosen;
+                return;
+            }
+            encodingChoice = wanted;
+            storeEncoding(where.server, where.key, wanted);
+            window.location.reload();
+        });
+        bar.appendChild(caption);
+        bar.appendChild(select);
+        bar.appendChild(note);
+        if (page) {
+            page.insertBefore(bar, page.firstChild);
+        } else if (row && row.parentElement) {
+            row.parentElement.insertBefore(bar, row);
+        } else {
+            return;
+        }
+    }
+
+    patchEditorRequests();
 // ------------------------------------------------------------------ wiring
 
     function bind() {
         installNewServerButton();
         installDeleteCard();
         installAutostartCard();
+        installFileEditorEncoding();
         if (window.location.pathname.indexOf("/auth/login") === 0) {
             installRegisterLink();
         }
@@ -1559,8 +1774,13 @@
 
     new MutationObserver(bind).observe(document.body, { childList: true, subtree: true });
     // Back and forward change the address without touching the page's elements first, so the button is looked at
-    // then too, not only when the interface re-renders.
-    window.addEventListener('popstate', installNewServerButton);
+    // then too, not only when the interface re-renders. The file editor also moves by hash, from one file to the
+    // next, which the observer alone can miss when the screen renders the same way.
+    window.addEventListener('popstate', function () {
+        installNewServerButton();
+        installFileEditorEncoding();
+    });
+    window.addEventListener('hashchange', installFileEditorEncoding);
     bind();
     // A link to the screen this dialog replaced: /new-server sends the browser here with this on the query.
     if (new URLSearchParams(window.location.search).has('new-server')) {

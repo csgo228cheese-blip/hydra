@@ -1,6 +1,6 @@
 # HYDRA Core - the client API
 
-HYDRA Core 1.2.0.
+HYDRA Core 1.2.1.
 
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
@@ -128,8 +128,8 @@ Startup variable keys: `SERVER_JARFILE`, `SERVER_JAVA`, `SERVER_JVM_ARGS`, `SERV
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/client/servers/{id}/files/list?directory=/` | one directory |
-| GET | `/api/client/servers/{id}/files/contents?file=/server.properties` | read a text file |
-| POST | `/api/client/servers/{id}/files/write?file=/server.properties` | body is the new text |
+| GET | `/api/client/servers/{id}/files/contents?file=/server.properties` | read a text file, UTF-8 by default |
+| POST | `/api/client/servers/{id}/files/write?file=/server.properties` | body is the new text in UTF-8, stored as UTF-8 by default |
 | POST | `/api/client/servers/{id}/files/create-folder` | `{root:"/", name:"plugins"}` |
 | POST | `/api/client/servers/{id}/files/rename` | `{root:"/", files:[{from:"a", to:"b"}]}` |
 | POST | `/api/client/servers/{id}/files/copy` | `{location:"/a.txt"}` |
@@ -141,6 +141,14 @@ Startup variable keys: `SERVER_JARFILE`, `SERVER_JAVA`, `SERVER_JVM_ARGS`, `SERV
 
 Download and upload URLs are signed and short-lived, exactly as Wings issues them, so a browser (or
 `curl -O`) can fetch them without a key.
+
+`contents` and `write` take an optional `encoding` query parameter: `utf-8` (the default), `utf-8-bom`,
+`windows-1251`, `windows-1252`, `iso-8859-1`, `koi8-r`, `ibm866`, `utf-16le`, `utf-16be`. The request body
+of a write is always UTF-8 (the browser's text), and the file is stored in the named character set; the
+response of a read is always UTF-8 text. Both directions are strict: a file whose bytes are not valid in the
+named character set is refused with `422` and the list of encodings, and so is text containing characters the
+named character set cannot hold - nothing is replaced with `?`. The panel's editor puts this choice in a
+selector next to its Save button, UTF-8 until another encoding is picked for the file.
 
 ### Backups, schedules, subusers, marketplace
 

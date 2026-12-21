@@ -3,7 +3,6 @@ package net.hydra.core;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -126,21 +125,42 @@ public final class InstanceFiles {
 
     /** The text of one file, refused when it is too large to be edited in a browser. */
     public String readText(String file) throws IOException {
+        return readText(file, TextEncoding.DEFAULT);
+    }
+
+    /**
+     * The text of one file, decoded from the character set it was written in.
+     *
+     * @throws TextEncoding.EncodingException when the bytes are not text in that character set, which is how a
+     *                                        legacy config opened as UTF-8 is reported instead of shown as
+     *                                        mojibake
+     */
+    public String readText(String file, TextEncoding encoding) throws IOException {
         Path target = resolveFile(file);
         long size = Files.size(target);
         if (size > MAX_EDIT_BYTES) {
             throw new IOException("this file is " + size + " bytes; the editor opens at most "
                     + MAX_EDIT_BYTES + " bytes");
         }
-        return Files.readString(target, StandardCharsets.UTF_8);
+        return encoding.decode(Files.readAllBytes(target));
     }
 
     public void writeText(String file, String content) throws IOException {
+        writeText(file, content, TextEncoding.DEFAULT);
+    }
+
+    /** Stores text in the character set the editor chose, refusing characters that set cannot hold. */
+    public void writeText(String file, String content, TextEncoding encoding) throws IOException {
+        writeBytes(file, encoding.encode(content));
+    }
+
+    /** Stores bytes as they are: the editor has already encoded them, and a second pass would change them. */
+    public void writeBytes(String file, byte[] content) throws IOException {
         Path target = resolveForWrite(file);
         if (target.getParent() != null) {
             Files.createDirectories(target.getParent());
         }
-        Files.writeString(target, content, StandardCharsets.UTF_8);
+        Files.write(target, content);
     }
 
     /**

@@ -1,6 +1,6 @@
 # What works, and what cannot
 
-HYDRA Core 1.2.0.
+HYDRA Core 1.2.1.
 
 The panel is **the Pterodactyl interface's own built assets**, served from inside the jar and fed by
 this core: console, power, live graphs, file manager, subusers with per-server permissions, startup
@@ -13,7 +13,7 @@ knows. This document says exactly which of its screens are wired, and which can 
 |---|---|---|
 | Dashboard | the servers a person may see, with their live state | any grant on the server |
 | Console | websocket output and commands, plus a REST log tail | `CONSOLE_READ`, `CONSOLE_WRITE` |
-| Files | listing, editing, creating folders, renaming, copying, deleting, archiving, chmod, upload and download through signed links | `FILES_READ`, `FILES_WRITE` |
+| Files | listing, editing, creating folders, renaming, copying, deleting, archiving, chmod, upload and download through signed links; the editor reads and writes UTF-8 by default and offers a character-set selector for files saved in another one | `FILES_READ`, `FILES_WRITE` |
 | Backups | create, download, restore, lock, delete | `BACKUPS` |
 | Databases | create, view (with the password), rotate the password, delete - MySQL databases on the host named in `hydra-config.json`, or on a MariaDB the core provisions and runs itself when the section says `"mode": "local"` | `DATABASES` |
 | Startup | the jar, the Java version, JVM arguments, application arguments, each editable, with the command line they produce | `STARTUP` |

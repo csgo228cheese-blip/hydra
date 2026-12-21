@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.2.0.
+HYDRA Core 1.2.1.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -205,6 +205,11 @@ arguments, its memory, the cores its JVM is told it has, and the disk limit of i
 are enforced when a server starts or a file is written, and the command line shown on that screen is
 the one that actually runs, heap ceiling included. A Java version that has to be fetched is fetched
 during an install or when the version is changed, so opening a page never starts a download.
+
+Files are edited in the panel's own file manager. Its editor reads and writes UTF-8, and a selector next
+to its Save button names another character set for a file that was saved in one (Windows-1251, KOI8-R,
+UTF-16 and the rest): the file is then read and written in that set, and a file whose bytes do not match
+the chosen one is refused with an error naming the choice instead of being shown or saved as mojibake.
 
 Plugins and mods come from a screen inside a server's navigation. It searches Modrinth, and CurseForge
 when a key is configured, and installs into the folder that server's loader actually reads:

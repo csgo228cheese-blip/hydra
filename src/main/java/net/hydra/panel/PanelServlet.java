@@ -12,6 +12,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -58,6 +62,7 @@ import net.hydra.core.ServerRuntime;
 import net.hydra.core.ServerState;
 import net.hydra.core.Software;
 import net.hydra.core.SoftwareCatalog;
+import net.hydra.core.TextEncoding;
 import net.hydra.core.UserStore;
 
 /**
@@ -3526,14 +3531,23 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 case "list" -> json(response, 200, fileList(files.list(parameter(request, "directory", "/"))));
                 case "contents" -> {
                     String path = parameter(request, "file", "");
+                    TextEncoding encoding = encodingOf(request, response);
+                    if (encoding == null) {
+                        return;
+                    }
                     record("server:file.read", "Read " + path, who, request, instance.id(), Map.of("file", path));
-                    text(response, files.readText(path));
+                    text(response, files.readText(path, encoding));
                 }
                 case "write" -> {
                     String path = parameter(request, "file", "");
+                    TextEncoding encoding = encodingOf(request, response);
+                    if (encoding == null) {
+                        return;
+                    }
                     String content = readBody(request);
-                    core.requireDiskRoom(instance, content.length(), "saving " + path);
-                    files.writeText(path, content);
+                    byte[] bytes = encoding.encode(content);
+                    core.requireDiskRoom(instance, bytes.length, "saving " + path);
+                    files.writeBytes(path, bytes);
                     record("server:file.write", "Edited " + path, who, request, instance.id(), Map.of("file", path));
                     noContent(response);
                 }
@@ -3623,10 +3637,23 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 default -> fail(response, 501, "NotImplementedException",
                         "this file action is not wired to the core yet: " + action);
             }
+        } catch (net.hydra.core.TextEncoding.EncodingException e) {
+            fail(response, 422, "ValidationException", e.getMessage());
         } catch (net.hydra.core.CoreException e) {
             fail(response, e);
         } catch (IOException e) {
             fail(response, 400, "FileOperationException", e.getMessage());
+        }
+    }
+
+    /** The character set a file request names, or null after the refusal has already been written. */
+    private TextEncoding encodingOf(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        try {
+            return TextEncoding.parse(parameter(request, "encoding", ""));
+        } catch (IllegalArgumentException e) {
+            fail(response, 422, "ValidationException", e.getMessage());
+            return null;
         }
     }
 
@@ -5486,6 +5513,9 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                         + modalsScript);
 
         response.setStatus(HttpServletResponse.SC_OK);
+        // The shell is the document that names the versioned URL of hydra-modals.js: a browser that kept it would
+        // keep loading the previous build's script for the rest of the day, whatever the query on that URL says.
+        response.setHeader("Cache-Control", "no-cache");
         response.setContentType("text/html; charset=utf-8");
         response.setCharacterEncoding("UTF-8");
         PrintWriter writer = response.getWriter();
@@ -5600,16 +5630,38 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 + java.util.UUID.randomUUID().toString().replace("-", "");
     }
 
+    /**
+     * The body of a request as text.
+     *
+     * <p>Read as bytes and decoded here rather than through the servlet's reader: that reader falls back to
+     * ISO-8859-1 for a media type without a charset, and the interface sends every body - JSON and the editor's
+     * plain text alike - as UTF-8. That fallback is what turned Russian text typed in the editor into
+     * double-encoded mojibake when it was written back as UTF-8. A Content-Type that names a charset is still
+     * honoured, and bytes that are not text in the resulting character set are refused rather than replaced.
+     */
     private String readBody(HttpServletRequest request) throws IOException {
-        StringBuilder body = new StringBuilder();
-        try (var reader = request.getReader()) {
-            char[] buffer = new char[4096];
-            int read;
-            while ((read = reader.read(buffer)) >= 0) {
-                body.append(buffer, 0, read);
-            }
+        byte[] raw = request.getInputStream().readAllBytes();
+        Charset charset = requestCharset(request);
+        try {
+            return charset.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(raw)).toString();
+        } catch (CharacterCodingException e) {
+            throw new IOException("the request body is not valid " + charset.name(), e);
         }
-        return body.toString();
+    }
+
+    private static Charset requestCharset(HttpServletRequest request) throws IOException {
+        String declared = request.getCharacterEncoding();
+        if (declared == null || declared.isBlank()) {
+            return StandardCharsets.UTF_8;
+        }
+        try {
+            return Charset.forName(declared);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("the request declares an unknown character set: " + declared, e);
+        }
     }
 
     private void json(HttpServletResponse response, int status, JsonObject body) throws IOException {

@@ -194,6 +194,8 @@ class CreateServerTest {
         HttpResponse<String> dashboard = panel.get("/?new-server=1");
 
         assertEquals(200, dashboard.statusCode());
+        assertEquals("no-cache", dashboard.headers().firstValue("Cache-Control").orElse(""),
+                "the shell names the script's version, so it must not be kept after an update");
         assertTrue(dashboard.body().contains("/assets/hydra-modals.js"),
                 "the dialog that button opens comes with the list: " + dashboard.body().length() + " bytes");
         // The button is drawn by that script, and only while the address is the list of servers. It used to be
@@ -204,6 +206,8 @@ class CreateServerTest {
         assertTrue(script.body().contains("id = 'hydra-new-server'"), "the list's button is drawn by the script");
         assertTrue(script.body().contains("window.location.pathname !== '/'"),
                 "and only while the address is the list of servers");
+        assertTrue(script.body().contains("hydra-encoding-select"),
+                "the file editor's encoding selector is drawn by the script too");
     }
 
     @Test

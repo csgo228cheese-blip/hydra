@@ -1,6 +1,6 @@
 # HYDRA Core - daemon API contract
 
-HYDRA Core 1.2.0.
+HYDRA Core 1.2.1.
 
 The core implements the **Wings daemon API** (v1.13.6). This is the interface between the core
 and the adapted Pterodactyl panel (`panel/`). Claims marked *verified* were read from source,
