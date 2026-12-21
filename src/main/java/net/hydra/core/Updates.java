@@ -19,8 +19,15 @@ import java.util.Optional;
  * The newest release of this core, read from the repository it is published in.
  *
  * <p>A core that cannot say whether a newer one exists leaves an operator comparing version numbers by hand on
- * a page they have to remember. This asks GitHub's release API instead, which is the same thing an operator
- * would download, and answers three questions: which version am I, which is the newest, and where is its jar.
+ * a page they have to remember. This asks GitHub instead, which is the same thing an operator would download,
+ * and answers three questions: which version am I, which is the newest, and where is its jar.
+ *
+ * <p>GitHub's release API is asked first, because its answer carries the notes and the size; but that API
+ * allows sixty requests an hour per address to anyone without a token, and a hosting provider's address is
+ * shared by everybody on it. So when the API refuses, the same facts are read from the public release pages,
+ * which have no such limit: {@code /releases/latest} redirects to the newest tag, and the tag's expanded asset
+ * list names the jar and its digest. An update check that only works on an address nobody else uses is an
+ * update check that never works.
  *
  * <p>The answer is remembered rather than fetched per request, because a panel that asks GitHub on every page
  * view is a panel that stops working when GitHub is slow. Nothing here is required for the core to run: an
@@ -35,9 +42,60 @@ public final class Updates {
 
     private static final String API = "https://api.github.com/repos/";
 
+    private static final String SITE = "https://github.com/";
+
     /** Reads a URL and answers its body. A seam, because a test has no internet. */
     public interface Fetcher {
         String fetch(String url) throws IOException, InterruptedException;
+    }
+
+    /**
+     * The tag the repository's newest release carries, without the API.
+     *
+     * <p>On the real GitHub that is the redirect of {@code /releases/latest}: one request that answers with a
+     * location instead of a page, and no rate limit to spend.
+     */
+    public interface LatestTag {
+        String of(String repository) throws IOException, InterruptedException;
+
+        /**
+         * The public way to the newest tag: {@code /releases/latest} answers with a redirect, not a page, and
+         * the tag is the last part of where it points. No API, so no quota to spend, and nothing to download.
+         */
+        static LatestTag overHttp() {
+            HttpClient client = HttpClient.newBuilder()
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .connectTimeout(Duration.ofSeconds(60))
+                    .build();
+            return repository -> {
+                String address = SITE + repository + "/releases/latest";
+                HttpRequest request = HttpRequest.newBuilder(URI.create(address))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("User-Agent", "hydra-core")
+                        .GET()
+                        .build();
+                HttpResponse<Void> response;
+                try {
+                    response = client.send(request, HttpResponse.BodyHandlers.discarding());
+                } catch (java.net.http.HttpTimeoutException e) {
+                    throw new IOException("GitHub did not answer in time", e);
+                } catch (IOException e) {
+                    throw new IOException("GitHub could not be reached: " + e.getMessage(), e);
+                }
+                if (response.statusCode() == 404) {
+                    throw new IOException("that repository has no releases");
+                }
+                if (response.statusCode() / 100 != 3) {
+                    throw new IOException("GitHub answered " + response.statusCode() + " for " + address);
+                }
+                String location = response.headers().firstValue("location").orElse("");
+                int marker = location.indexOf("/releases/tag/");
+                if (marker < 0) {
+                    throw new IOException("GitHub's latest release page points nowhere: " + location);
+                }
+                return location.substring(marker + "/releases/tag/".length());
+            };
+        }
     }
 
     /** One downloadable file of a release. */
@@ -58,21 +116,28 @@ public final class Updates {
     private final String current;
     private final Path directory;
     private final Fetcher fetcher;
+    private final LatestTag latestTag;
     private volatile Release latest;
     private volatile String error;
     private volatile long checkedAt;
 
     /** A check against the real GitHub. */
     public Updates(String repository, String current, Path directory) {
-        this(repository, current, directory, overHttp());
+        this(repository, current, directory, overHttp(), LatestTag.overHttp());
     }
 
     /** The same, with the internet replaced by the caller's fetcher. */
     public Updates(String repository, String current, Path directory, Fetcher fetcher) {
+        this(repository, current, directory, fetcher, LatestTag.overHttp());
+    }
+
+    /** The same, with both the API and the release page replaced by the caller's seams. */
+    public Updates(String repository, String current, Path directory, Fetcher fetcher, LatestTag latestTag) {
         this.repository = repository;
         this.current = current;
         this.directory = directory;
         this.fetcher = fetcher;
+        this.latestTag = latestTag;
     }
 
     public String repository() {
@@ -107,7 +172,7 @@ public final class Updates {
     public void checkNow() {
         checkedAt = System.currentTimeMillis();
         try {
-            latest = parse(fetcher.fetch(API + repository + "/releases/latest"));
+            latest = readLatest();
             error = null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -117,6 +182,94 @@ public final class Updates {
             latest = null;
             error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         }
+    }
+
+    /**
+     * The newest release: from the API when it answers, from the public release pages when it refuses.
+     *
+     * <p>The API is rate limited per address - sixty requests an hour for everybody behind one hosting
+     * provider - and refuses with a message saying so; that refusal is not an answer about releases, so the
+     * pages are asked instead before anything is reported as failed.
+     */
+    private Release readLatest() throws IOException, InterruptedException {
+        try {
+            return parse(fetcher.fetch(url()));
+        } catch (IOException apiFailure) {
+            try {
+                return readFromPages();
+            } catch (IOException pageFailure) {
+                throw new IOException("the release page could not be read (" + pageFailure.getMessage()
+                        + "), and the API check had failed before it (" + apiFailure.getMessage() + ")",
+                        pageFailure);
+            }
+        }
+    }
+
+    /**
+     * Reads the newest release from GitHub's public pages.
+     *
+     * <p>Two pages, neither of them the API: the latest release address redirects to the tag, and the tag's
+     * expanded asset list names the jar and shows its digest. Both are what a browser shows an operator who
+     * opens the releases page by hand.
+     */
+    private Release readFromPages() throws IOException, InterruptedException {
+        String tag = latestTag.of(repository).trim();
+        if (tag.isEmpty()) {
+            throw new IOException("GitHub's newest release has no tag");
+        }
+        String version = versionOf(tag);
+        String htmlUrl = SITE + repository + "/releases/tag/" + tag;
+        return new Release(tag, version, "", "", "", htmlUrl, assetFromPage(tag));
+    }
+
+    /**
+     * The jar of a release, from its expanded asset list, with the digest GitHub prints next to it.
+     *
+     * <p>A release whose page lists no jar is refused the same way the API's answer is: a release without a jar
+     * is not a release this core can update to, and guessing a file name is not an update.
+     */
+    private Asset assetFromPage(String tag) throws IOException, InterruptedException {
+        String page = fetcher.fetch(SITE + repository + "/releases/expanded_assets/" + tag);
+        Asset asset = assetIn(page, tag);
+        if (asset == null) {
+            throw new IOException("release " + tag + " lists no jar on its download page");
+        }
+        return asset;
+    }
+
+    /**
+     * Reads the jar out of the expanded asset list. Each asset is one list item holding its download link, its
+     * name and its digest; a file that contains "hydra" wins over any other jar, the way the API's choice does.
+     */
+    static Asset assetIn(String page, String tag) {
+        if (page == null || page.isEmpty()) {
+            return null;
+        }
+        Asset anyJar = null;
+        for (String item : page.split("<li")) {
+            java.util.regex.Matcher link = java.util.regex.Pattern
+                    .compile("href=\"([^\"]*/releases/download/[^\"]*\\.jar)\"").matcher(item);
+            if (!link.find()) {
+                continue;
+            }
+            String href = link.group(1).replace("&amp;", "&");
+            String url = href.startsWith("http") ? href : SITE.substring(0, SITE.length() - 1) + href;
+            if (!url.contains("/releases/download/" + tag + "/")) {
+                continue;
+            }
+            String name = url.substring(url.lastIndexOf('/') + 1);
+            java.util.regex.Matcher digest = java.util.regex.Pattern
+                    .compile("sha256:([0-9a-fA-F]{64})").matcher(item);
+            String sha256 = digest.find() ? digest.group(1) : "";
+            Asset asset = new Asset(name, url, 0L, sha256);
+            if (name.toLowerCase(Locale.ROOT).contains("hydra")) {
+                return asset;
+            }
+            if (anyJar == null) {
+                anyJar = asset;
+            }
+        }
+        return anyJar;
     }
 
     /** Reads the newest release unless it was read recently enough. */
@@ -294,29 +447,31 @@ public final class Updates {
         }
     }
 
-    /** The real GitHub: HTTPS, a timeout, and a user agent because the API wants one. */
+    /** The real GitHub: HTTPS, a timeout, and a user agent because GitHub wants one. */
     public static Fetcher overHttp() {
         HttpClient client = HttpClients.shared();
         return url -> {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(20))
-                    .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
                     .header("User-Agent", "hydra-core")
-                    .GET()
-                    .build();
+                    .GET();
+            if (url.startsWith(API)) {
+                builder.header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28");
+            }
             HttpResponse<String> response;
             try {
-                response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
             } catch (java.net.http.HttpTimeoutException e) {
                 throw new IOException("GitHub did not answer in time", e);
             } catch (IOException e) {
                 throw new IOException("GitHub could not be reached: " + e.getMessage(), e);
             }
             if (response.statusCode() == 404) {
-                throw new IOException("that repository has no releases");
+                throw new IOException(url.startsWith(API) ? "that repository has no releases"
+                        : "GitHub has no page at " + url);
             }
-            if (response.statusCode() == 403) {
+            if (response.statusCode() == 403 || response.statusCode() == 429) {
                 throw new IOException("GitHub refused the check (rate limit?): " + response.body().trim());
             }
             if (response.statusCode() != 200) {

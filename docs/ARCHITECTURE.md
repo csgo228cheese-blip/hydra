@@ -1,6 +1,6 @@
 # HYDRA Core - architecture
 
-HYDRA Core 1.2.1. The subprocess engine, and every decision in force in this release. It supersedes the
+HYDRA Core 1.2.2. The subprocess engine, and every decision in force in this release. It supersedes the
 previous `net.hydra.*` orchestrator, which was decompiled, obfuscated and structurally broken; that tree
 is kept read-only under `reference/hydra/` for ideas only.
 
@@ -277,7 +277,11 @@ after it, every update follows, however many of them there are. The core that ta
 its own console rather than leaving the operator to work it out.
 
 Nothing about that needs a jar dropped in by hand any more. The core asks GitHub for its own newest release
-(`docs/API.md`), and an operator updates it from the hosting panel's console:
+(`docs/API.md`), and an operator updates it from the hosting panel's console. The release API is asked
+first, and when it refuses - sixty requests an hour per address, shared with every other container behind
+the same hosting address - the check reads the same tag, jar and digest from the public release pages,
+which have no such quota. A rate limit therefore costs the notes and the asset's declared size, not the
+update.
 
 - `update` checks the published releases and, when one is newer, downloads it, verifies it against the
   digest GitHub publishes for that asset, hands the panel over as above, and then

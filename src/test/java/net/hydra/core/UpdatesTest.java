@@ -2,6 +2,7 @@ package net.hydra.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,7 +78,11 @@ class UpdatesTest {
 
     @Test
     void anAnswerThatIsNotAReleaseIsReportedWithGitHubsOwnWords(@TempDir Path dir) throws Exception {
-        Updates check = updates(dir, "1.0.0", "{\"message\":\"Not Found\"}");
+        Updates check = new Updates("someone/hydra", "1.0.0", dir,
+                url -> "{\"message\":\"Not Found\"}",
+                repository -> {
+                    throw new IOException("GitHub has no page at " + repository);
+                });
 
         check.checkNow();
 
@@ -89,6 +94,8 @@ class UpdatesTest {
     void aRepositoryWithNoReleasesLeavesTheVersionRunning(@TempDir Path dir) throws Exception {
         Updates check = new Updates("someone/hydra", "1.0.0", dir, url -> {
             throw new IOException("that repository has no releases");
+        }, repository -> {
+            throw new IOException("that repository has no releases");
         });
 
         check.checkNow();
@@ -97,6 +104,79 @@ class UpdatesTest {
         assertTrue(check.error().contains("no releases"), check.error());
         assertTrue(check.available().isEmpty(), "nothing to update to");
         assertTrue(check.checkedAt() > 0);
+    }
+
+    /**
+     * The API's sixty requests an hour are shared by everyone behind one address, so a refusal there is not an
+     * answer about releases: the public pages carry the same tag, jar and digest without a quota.
+     */
+    @Test
+    void aRefusedApiFallsBackToThePublicReleasePages(@TempDir Path dir) throws Exception {
+        String digest = "AB".repeat(32);
+        String page = "<ul><li class=\"Box-row\"><a href=\"/someone/hydra/releases/download/v1.3.0/"
+                + "hydra-core-1.3.0.jar\"><span>hydra-core-1.3.0.jar</span></a>"
+                + "<span>sha256:" + digest + "</span></li></ul>";
+        java.util.List<String> asked = new java.util.ArrayList<>();
+        Updates check = new Updates("someone/hydra", "1.2.0", dir, url -> {
+            asked.add(url);
+            if (url.startsWith("https://api.github.com/")) {
+                throw new IOException("GitHub refused the check (rate limit?): "
+                        + "{\"message\":\"API rate limit exceeded\"}");
+            }
+            if (url.equals("https://github.com/someone/hydra/releases/expanded_assets/v1.3.0")) {
+                return page;
+            }
+            throw new IOException("unexpected " + url);
+        }, repository -> "v1.3.0");
+
+        check.checkNow();
+
+        assertNull(check.error(), check.error());
+        Updates.Release release = check.latest().orElseThrow();
+        assertEquals("v1.3.0", release.tag());
+        assertEquals("1.3.0", release.version());
+        assertEquals("hydra-core-1.3.0.jar", release.asset().name());
+        assertEquals("https://github.com/someone/hydra/releases/download/v1.3.0/hydra-core-1.3.0.jar",
+                release.asset().url());
+        assertEquals(digest, release.asset().sha256(), "the digest is on the release page too");
+        assertTrue(release.asset().verifiable());
+        assertTrue(check.available().isPresent(), "1.3.0 is newer than 1.2.0");
+        assertTrue(asked.get(0).startsWith("https://api.github.com/"), asked.toString());
+    }
+
+    @Test
+    void whenThePagesFailTooTheErrorNamesBoth(@TempDir Path dir) throws Exception {
+        Updates check = new Updates("someone/hydra", "1.2.0", dir,
+                url -> {
+                    throw new IOException("GitHub refused the check (rate limit?)");
+                },
+                repository -> {
+                    throw new IOException("GitHub has no page at " + repository);
+                });
+
+        check.checkNow();
+
+        assertTrue(check.latest().isEmpty());
+        assertTrue(check.error().contains("release page"), check.error());
+        assertTrue(check.error().contains("rate limit"), check.error());
+    }
+
+    @Test
+    void theAssetPageIsReadForTheJarWithItsDigest() {
+        String digest = "CD".repeat(32);
+        String page = "<ul>"
+                + "<li><a href=\"/o/r/releases/download/v2.0.0/notes.txt\">notes</a></li>"
+                + "<li><a href=\"/o/r/releases/download/v2.0.0/other-2.0.0.jar\">other</a></li>"
+                + "<li><a href=\"/o/r/releases/download/v2.0.0/hydra-core-2.0.0.jar\">hydra</a>"
+                + "<span>sha256:" + digest + "</span></li>"
+                + "<li><a href=\"/o/r/releases/download/v1.9.0/hydra-core-1.9.0.jar\">old</a></li>"
+                + "</ul>";
+
+        Updates.Asset asset = Updates.assetIn(page, "v2.0.0");
+
+        assertEquals("hydra-core-2.0.0.jar", asset.name());
+        assertEquals("https://github.com/o/r/releases/download/v2.0.0/hydra-core-2.0.0.jar", asset.url());
+        assertEquals(digest, asset.sha256());
     }
 
     @Test

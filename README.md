@@ -1,6 +1,6 @@
 # HYDRA Core
 
-HYDRA Core 1.2.1.
+HYDRA Core 1.2.2.
 
 One jar that runs many Minecraft servers inside a single Pterodactyl container, and serves the panel
 you manage them from.
@@ -242,12 +242,18 @@ the console follows every update, however many of them there are.
 
 ## Updates from GitHub
 
-The core knows where it is published and can say whether a newer release exists. It asks GitHub's release
-API once at startup, in the background, and prints a single line:
+The core knows where it is published and can say whether a newer release exists. It asks GitHub once at
+startup, in the background, and prints a single line:
 
 ```
 [hydra] version 1.1.2 is running; v1.1.3 is the newest release: https://github.com/csgo228cheese-blip/hydra/releases/tag/v1.1.3
 ```
+
+The release API is asked first because its answer carries the notes and the size. That API allows sixty
+requests an hour per address to anyone without a token, and a hosting provider's address is shared by
+everybody on it, so a refusal there is not treated as a failure: the check reads the same facts from the
+public release pages instead - the latest release address redirects to the tag, and the tag's asset page
+names the jar and prints its digest, neither of which has a quota.
 
 The same answer is on the API, and installing that release is the handover above with the download done
 for you:

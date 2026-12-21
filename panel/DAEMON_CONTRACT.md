@@ -1,6 +1,6 @@
 # HYDRA Core - what the Pterodactyl panel actually requires of the daemon
 
-HYDRA Core 1.2.1.
+HYDRA Core 1.2.2.
 
 **Scope.** This document is the panel-side counterpart to `docs/API_CONTRACT.md`. It was
 extracted by reading the **unmodified Pterodactyl panel v1.15.3** (`reference/pterodactyl/`,
