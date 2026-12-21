@@ -30,6 +30,7 @@ public enum TextEncoding {
 
     UTF_8("utf-8", "UTF-8", StandardCharsets.UTF_8, false),
     UTF_8_BOM("utf-8-bom", "UTF-8 with BOM", StandardCharsets.UTF_8, true),
+    ASCII("ascii", "ASCII", StandardCharsets.US_ASCII, false),
     WINDOWS_1251("windows-1251", "Windows-1251", Charset.forName("windows-1251"), false),
     WINDOWS_1252("windows-1252", "Windows-1252", Charset.forName("windows-1252"), false),
     ISO_8859_1("iso-8859-1", "ISO-8859-1", StandardCharsets.ISO_8859_1, false),

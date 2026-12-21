@@ -1551,6 +1551,7 @@
     var ENCODINGS = [
         { id: 'utf-8', label: 'UTF-8' },
         { id: 'utf-8-bom', label: 'UTF-8 with BOM' },
+        { id: 'ascii', label: 'ASCII' },
         { id: 'windows-1251', label: 'Windows-1251' },
         { id: 'windows-1252', label: 'Windows-1252' },
         { id: 'iso-8859-1', label: 'ISO-8859-1' },
@@ -1662,6 +1663,28 @@
         };
     }
 
+    /**
+     * The editor's own action row - the character-set picker of the file, and Save Content or Create File - or
+     * null when the screen has none (the error a wrong encoding produces has no action row at all).
+     *
+     * <p>Found by the buttons' text and by the mode select that shares the row, inside the page content: the
+     * create-file dialog has a button with the same text, but no select and no page around it.
+     */
+    function editorActionRow() {
+        var buttons = document.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+            var label = (buttons[i].textContent || '').trim();
+            if (label !== 'Save Content' && label !== 'Create File') {
+                continue;
+            }
+            var row = buttons[i].parentElement;
+            if (row && row.querySelector('select') && row.closest('[class*="ContentContainer"]')) {
+                return row;
+            }
+        }
+        return null;
+    }
+
     function installFileEditorEncoding() {
         var where = editorLocation();
         var existing = document.getElementById('hydra-encoding');
@@ -1672,56 +1695,41 @@
             return;
         }
         var route = window.location.pathname + window.location.hash;
-        if (existing && existing.getAttribute('data-route') === route) {
-            // The page container renders a moment after the first pass, so a bar placed in the page's outer element
-            // has to move into it once it exists: it belongs with the file's breadcrumbs, at the page's own margin.
-            var home = document.querySelector('[class*="ContentContainer"]');
-            if (!home || existing.parentElement === home) {
-                return;
-            }
-            home.insertBefore(existing, home.firstChild);
+        var row = editorActionRow();
+        // Next to the mode select and the Save button when the editor has them; at the top of the page content
+        // when it does not - the error screen is where choosing the right encoding matters most.
+        var page = row ? null : document.querySelector('[class*="ContentContainer"]');
+        var holder = row || page;
+        if (!holder) {
+            return;
+        }
+        if (existing && existing.getAttribute('data-route') === route && existing.parentElement === holder) {
             return;
         }
         if (existing) {
             existing.parentNode.removeChild(existing);
         }
-        var buttons = document.querySelectorAll('button');
-        var anchor = null;
-        for (var i = 0; i < buttons.length; i++) {
-            var text = (buttons[i].textContent || '').trim();
-            if (text === 'Save Content' || text === 'Create File') {
-                anchor = buttons[i];
-                break;
-            }
-        }
-        var row = anchor && anchor.parentElement && anchor.parentElement.parentElement;
-        // When the file cannot be read in the chosen encoding the editor shows only an error screen, with no Save
-        // button to hang the bar on: the bar still belongs there - it is the way to choose the right encoding -
-        // so it goes at the top of the page content, the same container the editor itself lives in.
-        var page = document.querySelector('[class*="ContentContainer"]');
         var chosen = storedEncoding(where.server, where.key);
         encodingChoice = chosen;
         var bar = element('div', '');
         bar.id = 'hydra-encoding';
         bar.setAttribute('data-route', route);
-        bar.setAttribute('style', 'display:flex;align-items:center;gap:.75rem;margin:1rem 0;font-size:.85rem;'
-                + 'color:#9ca3af');
-        var caption = element('label', '', 'File encoding');
+        bar.setAttribute('style', row
+                ? 'display:flex;align-items:center;gap:.5rem;margin:0 1rem 0 0;font-size:.8rem;color:#9ca3af'
+                : 'display:flex;align-items:center;gap:.75rem;margin:1rem 0;font-size:.85rem;color:#9ca3af');
+        var caption = element('label', '', row ? 'Encoding' : 'File encoding');
         caption.setAttribute('for', 'hydra-encoding-select');
         var select = element('select', '');
         select.id = 'hydra-encoding-select';
         select.setAttribute('style', 'background:#1f2937;color:#e5e7eb;border:1px solid #374151;'
-                + 'border-radius:.25rem;padding:.25rem .5rem');
+                + 'border-radius:.25rem;padding:.4rem .6rem;font-size:.8rem');
+        select.title = 'Files are read and written in this character set; another one re-reads the file from disk';
         ENCODINGS.forEach(function (encoding) {
             var option = element('option', '', encoding.label);
             option.value = encoding.id;
             select.appendChild(option);
         });
         select.value = chosen;
-        var note = element('span', '', where.action === 'new'
-                ? 'The file is written in this encoding; UTF-8 is the default.'
-                : 'Another encoding re-reads the file from disk.');
-        note.setAttribute('style', 'color:#6b7280');
         select.addEventListener('change', function () {
             var wanted = sameEncoding(select.value);
             if (where.action === 'new') {
@@ -1739,13 +1747,15 @@
         });
         bar.appendChild(caption);
         bar.appendChild(select);
-        bar.appendChild(note);
-        if (page) {
-            page.insertBefore(bar, page.firstChild);
-        } else if (row && row.parentElement) {
-            row.parentElement.insertBefore(bar, row);
+        if (row) {
+            row.insertBefore(bar, row.firstChild);
         } else {
-            return;
+            var note = element('span', '', where.action === 'new'
+                    ? 'The file is written in this encoding; UTF-8 is the default.'
+                    : 'Choose the encoding this file was saved in.');
+            note.setAttribute('style', 'color:#6b7280');
+            bar.appendChild(note);
+            page.insertBefore(bar, page.firstChild);
         }
     }
 

@@ -42,6 +42,20 @@ class TextEncodingTest {
     }
 
     @Test
+    void asciiHoldsOnlyTheSevenBitCharacters() throws IOException {
+        assertEquals(TextEncoding.ASCII, TextEncoding.parse("ASCII"));
+        assertEquals("motd=hi", TextEncoding.ASCII.decode(TextEncoding.ASCII.encode("motd=hi")));
+
+        TextEncoding.EncodingException text = assertThrows(TextEncoding.EncodingException.class,
+                () -> TextEncoding.ASCII.encode("motd=Привет"));
+        assertTrue(text.getMessage().contains("cannot store"), text.getMessage());
+
+        TextEncoding.EncodingException bytes = assertThrows(TextEncoding.EncodingException.class,
+                () -> TextEncoding.ASCII.decode("Привет".getBytes(Charset.forName("windows-1251"))));
+        assertTrue(bytes.getMessage().contains("not valid ASCII"), bytes.getMessage());
+    }
+
+    @Test
     void windows1251RoundTripsCyrillic() throws IOException {
         String text = "motd=Привет, мир\n";
 

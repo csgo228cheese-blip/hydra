@@ -1,6 +1,6 @@
 # HYDRA Core - the client API
 
-HYDRA Core 1.2.2.
+HYDRA Core 1.2.3.
 
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
@@ -143,8 +143,8 @@ Download and upload URLs are signed and short-lived, exactly as Wings issues the
 `curl -O`) can fetch them without a key.
 
 `contents` and `write` take an optional `encoding` query parameter: `utf-8` (the default), `utf-8-bom`,
-`windows-1251`, `windows-1252`, `iso-8859-1`, `koi8-r`, `ibm866`, `utf-16le`, `utf-16be`. The request body
-of a write is always UTF-8 (the browser's text), and the file is stored in the named character set; the
+`ascii`, `windows-1251`, `windows-1252`, `iso-8859-1`, `koi8-r`, `ibm866`, `utf-16le`, `utf-16be`. The request
+body of a write is always UTF-8 (the browser's text), and the file is stored in the named character set; the
 response of a read is always UTF-8 text. Both directions are strict: a file whose bytes are not valid in the
 named character set is refused with `422` and the list of encodings, and so is text containing characters the
 named character set cannot hold - nothing is replaced with `?`. The panel's editor puts this choice in a

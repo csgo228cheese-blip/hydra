@@ -1,6 +1,6 @@
 # Server software catalogue
 
-HYDRA Core 1.2.2. How the install screen works, and what has actually been verified against the
+HYDRA Core 1.2.3. How the install screen works, and what has actually been verified against the
 live providers on **2026-12-11** and again since. Anything not verified is marked as such.
 
 ## 1. Verified sources
