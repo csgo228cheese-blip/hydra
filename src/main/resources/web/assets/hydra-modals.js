@@ -485,9 +485,12 @@
             render: function (values, changed) {
                 items = values.slice();
                 onChange = changed || null;
-                if (!input.value && items.length) {
-                    input.value = items[0];
-                    button.textContent = items[0];
+                // A provider change replaces the whole list: the version chosen from the previous list (Paper's
+                // newest, say) is not a version of the new one. Keeping it asked Velocity to install Minecraft
+                // 26.4.1 and fail, while the picker still looked like it had a sensible choice.
+                if (items.indexOf(input.value) < 0) {
+                    input.value = items.length ? items[0] : '';
+                    button.textContent = items.length ? items[0] : 'None';
                 }
                 paint();
                 if (onChange) {
@@ -1760,13 +1763,107 @@
     }
 
     patchEditorRequests();
-// ------------------------------------------------------------------ wiring
+    // ------------------------------------------------------------------ an installer screen that goes stale
+
+    /**
+     * Reloads the screen when an installation it says is running has ended.
+     *
+     * <p>The interface fetches a server once and shows "Running Installer" - or "Installing" on its dashboard
+     * card - for as long as that answer says installing. It would ask again only on a console event that this
+     * core does not send, and the console is not even connected on that screen, so an operator who opens a
+     * server right after creating it waits for ever. While such a screen is visible, its server is asked about
+     * every couple of seconds and the page is reloaded as soon as the install is over, whether it finished or
+     * failed.
+     */
+    var installWatchTimer = null;
+    var installReloading = false;
+
+    function installingOnScreen() {
+        var ids = [];
+        var text = document.body.innerText || '';
+        // Two ways the interface says it: the full "Running Installer" screen (any server tab but the console for an
+        // administrator, and every tab for everybody else), and the warning strip over the console itself.
+        var runningInstaller = text.indexOf('Running Installer') >= 0
+                || text.indexOf('running its installation process') >= 0;
+        if (window.location.pathname.indexOf('/server/') === 0) {
+            var parts = window.location.pathname.split('/');
+            var server = parts.length >= 3 ? decodeURIComponent(parts[2]) : '';
+            if (server && runningInstaller) {
+                ids.push(server);
+            }
+            return ids;
+        }
+        if (window.location.pathname !== '/') {
+            return ids;
+        }
+        var cards = document.querySelectorAll('a[href^="/server/"]');
+        for (var i = 0; i < cards.length; i++) {
+            if ((cards[i].textContent || '').indexOf('Installing') < 0) {
+                continue;
+            }
+            var href = cards[i].getAttribute('href');
+            var id = decodeURIComponent(href.substring('/server/'.length).split('/')[0]);
+            if (id && ids.indexOf(id) < 0) {
+                ids.push(id);
+            }
+        }
+        return ids;
+    }
+
+    function stopInstallWatch() {
+        if (installWatchTimer !== null) {
+            window.clearInterval(installWatchTimer);
+            installWatchTimer = null;
+        }
+    }
+
+    function watchInstalling() {
+        if (installReloading) {
+            return;
+        }
+        if (!installingOnScreen().length) {
+            stopInstallWatch();
+            return;
+        }
+        if (installWatchTimer !== null) {
+            return;
+        }
+        var ping = function () {
+            var ids = installingOnScreen();
+            if (!ids.length) {
+                stopInstallWatch();
+                return;
+            }
+            ids.forEach(function (id) {
+                fetch(API + '/' + encodeURIComponent(id), {
+                    credentials: 'same-origin',
+                    headers: { Accept: 'application/json' }
+                }).then(function (response) {
+                    return response.ok ? response.json() : null;
+                }).then(function (payload) {
+                    var attributes = payload && payload.attributes;
+                    if (attributes && attributes.status !== 'installing') {
+                        stopInstallWatch();
+                        installReloading = true;
+                        window.location.reload();
+                    }
+                }).catch(function () {
+                    // Nothing answered yet: the next tick asks again.
+                });
+            });
+        };
+        installWatchTimer = window.setInterval(ping, 2000);
+        ping();
+    }
+
+    // ------------------------------------------------------------------ wiring
 
     function bind() {
         installNewServerButton();
         installDeleteCard();
         installAutostartCard();
         installFileEditorEncoding();
+        watchInstalling();
         if (window.location.pathname.indexOf("/auth/login") === 0) {
             installRegisterLink();
         }

@@ -208,6 +208,10 @@ class CreateServerTest {
                 "and only while the address is the list of servers");
         assertTrue(script.body().contains("hydra-encoding-select"),
                 "the file editor's encoding selector is drawn by the script too");
+        assertTrue(script.body().contains("items.indexOf(input.value) < 0"),
+                "a version from the previous provider's list is not kept when the provider changes");
+        assertTrue(script.body().contains("watchInstalling"),
+                "an installer screen refreshes itself once the install is over");
     }
 
     @Test
