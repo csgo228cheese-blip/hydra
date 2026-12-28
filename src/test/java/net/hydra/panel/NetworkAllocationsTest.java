@@ -280,6 +280,90 @@ class NetworkAllocationsTest {
         assertEquals("voice", reloaded.allocations().get(0).notes());
     }
 
+    @Test
+    void aPrimaryPortCanBeMovedAndTheFilesFollow(@TempDir Path root) throws Exception {
+        panel = start(root, List.of(25570));
+        panel.createServer("redstone");
+        panel.loginAsOwner();
+        int oldPort = stored("redstone").port();
+
+        HttpResponse<String> moved = panel.put("/api/client/servers/redstone/network/allocations/" + oldPort,
+                "{\"port\":25570}");
+        assertEquals(200, moved.statusCode(), moved.body());
+        JsonObject item = panel.json(moved).getAsJsonObject("attributes");
+        assertEquals(25570, item.get("id").getAsInt(), "an allocation is still named by its port");
+        assertEquals(25570, item.get("port").getAsInt());
+        assertTrue(item.get("is_default").getAsBoolean());
+
+        assertEquals(25570, stored("redstone").port(), "the server now faces the world on the new port");
+        String properties = Files.readString(panel.core().instanceDirectory("redstone").resolve("server.properties"));
+        assertTrue(properties.contains("server-port=25570"), properties);
+        assertTrue(properties.contains("query.port=25570"), properties);
+
+        JsonArray listed = allocations("redstone");
+        assertEquals(1, listed.size(), listed.toString());
+        assertEquals(25570, attributesOf(listed, 0).get("port").getAsInt());
+    }
+
+    @Test
+    void anExtraPortCanBeMovedKeepingItsNote(@TempDir Path root) throws Exception {
+        panel = start(root, List.of(25570, 25571));
+        panel.createServer("redstone");
+        panel.loginAsOwner();
+        int primary = stored("redstone").port();
+        create("redstone");
+        panel.post("/api/client/servers/redstone/network/allocations/25570", "{\"notes\":\"voice\"}");
+
+        HttpResponse<String> moved = panel.put("/api/client/servers/redstone/network/allocations/25570",
+                "{\"port\":25571}");
+        assertEquals(200, moved.statusCode(), moved.body());
+        JsonObject item = panel.json(moved).getAsJsonObject("attributes");
+        assertEquals(25571, item.get("port").getAsInt());
+        assertEquals("voice", item.get("notes").getAsString());
+        assertFalse(item.get("is_default").getAsBoolean());
+        assertEquals(primary, stored("redstone").port(), "the primary port is untouched");
+        assertEquals(1, stored("redstone").allocations().size());
+        assertEquals(25571, stored("redstone").allocations().get(0).port());
+        assertEquals("voice", stored("redstone").allocations().get(0).notes());
+
+        // The old number is free again and the next allocation takes it.
+        assertEquals(25570, panel.json(create("redstone")).getAsJsonObject("attributes").get("port").getAsInt());
+    }
+
+    @Test
+    void aPortMoveToATakenOrOwnPortIsRefused(@TempDir Path root) throws Exception {
+        panel = start(root, List.of(25570, 25571));
+        panel.createServer("redstone");
+        panel.createServer("other");
+        panel.loginAsOwner();
+        int redstone = stored("redstone").port();
+        int other = stored("other").port();
+        create("redstone");
+
+        HttpResponse<String> taken = panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                "{\"port\":" + other + "}");
+        assertEquals(409, taken.statusCode(), taken.body());
+        assertTrue(errorDetail(taken).contains("other"), errorDetail(taken));
+
+        HttpResponse<String> own = panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                "{\"port\":25570}");
+        assertEquals(422, own.statusCode(), own.body());
+        assertTrue(errorDetail(own).contains("already belongs to this server"), errorDetail(own));
+
+        assertEquals(422, panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                "{\"port\":70000}").statusCode());
+        assertEquals(422, panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                "{\"port\":\"abc\"}").statusCode());
+        HttpResponse<String> panelPort = panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                "{\"port\":8080}");
+        assertEquals(422, panelPort.statusCode(), panelPort.body());
+        assertTrue(errorDetail(panelPort).contains("panel itself listens"), errorDetail(panelPort));
+        assertEquals(404, panel.put("/api/client/servers/redstone/network/allocations/65000",
+                "{\"port\":30000}").statusCode());
+        assertEquals(redstone, stored("redstone").port(), "nothing moved");
+        assertEquals(25570, stored("redstone").allocations().get(0).port(), "nor did the extra port");
+    }
+
     private String errorDetail(HttpResponse<String> response) {
         return panel.json(response).getAsJsonArray("errors").get(0).getAsJsonObject().get("detail").getAsString();
     }

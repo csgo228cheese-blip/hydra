@@ -482,6 +482,14 @@
         return {
             input: input,
             element: wrapper,
+            /** Clears the choice while another list is on its way, so the old core's version is never submitted. */
+            reset: function (label) {
+                items = [];
+                onChange = null;
+                input.value = '';
+                button.textContent = label || 'None';
+                panel.style.display = 'none';
+            },
             render: function (values, changed) {
                 items = values.slice();
                 onChange = changed || null;
@@ -551,6 +559,7 @@
         // rarely the one that happens to be first. It answers exactly as the select did: version.value is the
         // choice, so the rest of this dialog is unchanged.
         var picker = boundedPicker('hydra-version');
+        picker.reset('Loading versions...');
         var version = picker.input;
         core.appendChild(picker.element);
         var buildNote = element('p', C.help, '');
@@ -670,18 +679,30 @@
 
         var fillVersions = function () {
             buildNote.textContent = '';
-            return catalogue('/api/client/software/' + provider.value + '/versions').then(function (versions) {
+            var asked = provider.value;
+            return catalogue('/api/client/software/' + encodeURIComponent(asked) + '/versions').then(function (versions) {
+                // The operator may have picked another core while this list was on its way (Paper's list is the
+                // slow one: every version is probed for a build). The core they picked last owns the field; an
+                // answer for an older choice would otherwise put the old core's versions back under the new
+                // core's name, which is how Velocity ended up asking for Paper's 26.4.1.
+                if (provider.value !== asked) {
+                    return;
+                }
                 picker.render(versions, function () {
                     // Which build would be installed, and whether a stable one exists yet: a version Paper has
                     // published but not yet cut a stable build of is worth offering, and worth saying out loud.
                     buildNote.textContent = '';
-                    if (!version.value) {
+                    var wanted = version.value;
+                    if (!wanted) {
                         return;
                     }
-                    fetch('/api/client/software/' + provider.value + '/versions/' + encodeURIComponent(version.value),
-                        { credentials: 'same-origin' }).then(function (response) {
+                    fetch('/api/client/software/' + encodeURIComponent(asked) + '/versions/'
+                        + encodeURIComponent(wanted), { credentials: 'same-origin' }).then(function (response) {
                         return response.json().catch(function () { return {}; });
                     }).then(function (payload) {
+                        if (provider.value !== asked || version.value !== wanted) {
+                            return;
+                        }
                         if (payload.stable_build === false) {
                             buildNote.textContent = 'No stable build of ' + payload.version + ' is published yet;'
                                 + ' build ' + payload.build + ' is experimental and is what an install would use.';
@@ -779,8 +800,14 @@
             });
         };
 
+        var lastNotice = null;
         var fail = function (failure) {
-            view.body.appendChild(notice('danger', failure.message));
+            // One refusal at a time: a second attempt replaces what the first one said instead of stacking it.
+            if (lastNotice && lastNotice.parentNode) {
+                lastNotice.parentNode.removeChild(lastNotice);
+            }
+            lastNotice = notice('danger', failure.message);
+            view.body.appendChild(lastNotice);
         };
 
         find.addEventListener('click', function () {
@@ -831,6 +858,12 @@
                 fail(new Error('This pack has no server build. Tick the box to install it anyway.'));
                 return;
             }
+            if (!isPack && !version.value && provider.value !== 'custom') {
+                // A custom core brings its own jar and has no versions; every other core must have one, and an
+                // empty field means the list is still on its way (or could not be read).
+                fail(new Error('Pick a version first: the list for this core is still loading or could not be read.'));
+                return;
+            }
             button.disabled = true;
             var body = {
                 id: identifier.value,
@@ -879,7 +912,16 @@
             return fillVersions();
         }).catch(fail);
         provider.addEventListener('change', function () {
-            fillVersions().catch(fail);
+            // The previous core's version is not a version of this one: clear it at once instead of leaving it
+            // in the field until the new list arrives.
+            var asked = provider.value;
+            picker.reset('Loading versions...');
+            fillVersions().catch(function (failure) {
+                if (provider.value === asked) {
+                    picker.reset('None');
+                }
+                fail(failure);
+            });
         });
         setMode();
         name.focus();
@@ -887,7 +929,7 @@
 
     // ------------------------------------------------------------------ their alert, for a refusal
 
-    function alert(kind, message) {
+    function notice(kind, message) {
         var danger = kind === 'danger';
         var box = element('div', C.alert + ' ' + (danger ? C.alertDanger : C.alertWarning) + ' mt-4');
         box.appendChild(icon(danger ? ICON_DANGER : ICON_WARNING,
@@ -1856,6 +1898,110 @@
         ping();
     }
 
+    // ------------------------------------------------------------------ changing a server's port
+
+    /**
+     * A "Change Port" button on every allocation row of the Network screen, and the dialog behind it.
+     *
+     * <p>The interface's Network screen adds and releases ports and moves the primary flag between them, but it
+     * has no control for changing a port number: upstream leaves that to the hosting administrator's node
+     * allocations. This core owns its ports, so the operator can move one here. The old number is free at once,
+     * the files that carry it follow, and a running server takes the new number on its next restart.
+     */
+    function installPortEditor() {
+        var match = window.location.pathname.match(/^\/server\/([^/]+)\/network\/?$/);
+        if (!match) {
+            return;
+        }
+        var server = decodeURIComponent(match[1]);
+        // Their rows are styled-components; "AllocationRow__Label" is the component name the label renders with.
+        var labels = document.querySelectorAll('[class*="AllocationRow__Label"]');
+        for (var i = 0; i < labels.length; i++) {
+            var label = labels[i];
+            if ((label.textContent || '').trim() !== 'Port') {
+                continue;
+            }
+            var portBox = label.parentElement;
+            var code = portBox ? portBox.querySelector('code') : null;
+            var port = code ? (code.textContent || '').trim() : '';
+            if (!/^\d+$/.test(port)) {
+                continue;
+            }
+            var row = portBox.parentElement ? portBox.parentElement.parentElement : null;
+            var actions = row ? row.lastElementChild : null;
+            if (!actions || actions.querySelector('[data-hydra-port-edit="' + port + '"]')) {
+                continue;
+            }
+            var edit = element('button', C.button + ' ' + C.text + ' ' + C.small);
+            edit.type = 'button';
+            edit.textContent = 'Change Port';
+            edit.setAttribute('data-hydra-port-edit', port);
+            addPortButton(edit, server, port);
+            actions.insertBefore(edit, actions.firstChild);
+        }
+    }
+
+    function addPortButton(button, server, port) {
+        button.addEventListener('click', function () {
+            changePort(server, port);
+        });
+    }
+
+    function changePort(server, port) {
+        var view = dialog('Change Port');
+        view.body.appendChild(element('p', '', 'The server will listen on this port. A running server takes the'
+            + ' new number on its next restart. Only the ports the host forwards - its main port and the ones'
+            + ' declared in ownedPorts - are reachable from outside; the others are for a server behind the'
+            + ' proxy.'));
+        var label = element('label', C.label + ' mt-6', 'Port');
+        label.setAttribute('for', 'hydra-new-port');
+        view.body.appendChild(label);
+        var input = element('input', C.input);
+        input.id = 'hydra-new-port';
+        input.type = 'number';
+        input.min = 1;
+        input.max = 65535;
+        input.value = port;
+        input.autocomplete = 'off';
+        view.body.appendChild(input);
+        var errors = element('div');
+        view.body.appendChild(errors);
+
+        view.addButton('Cancel', C.text, function () { view.close(); });
+        var save = view.addButton('Save Port', null, function (button) {
+            errors.innerHTML = '';
+            var wanted = Number(input.value);
+            if (!Number.isInteger(wanted) || wanted < 1 || wanted > 65535) {
+                errors.appendChild(notice('danger', 'The port must be a number between 1 and 65535.'));
+                return;
+            }
+            button.disabled = true;
+            fetch(API + '/' + encodeURIComponent(server) + '/network/allocations/' + encodeURIComponent(port), {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
+                body: JSON.stringify({ port: wanted })
+            }).then(function (response) {
+                if (response.ok) {
+                    window.location.reload();
+                    return null;
+                }
+                return showError(response).then(function (message) {
+                    throw new Error(message);
+                });
+            }).catch(function (failure) {
+                errors.appendChild(notice('danger', failure.message));
+                button.disabled = false;
+            });
+        });
+        input.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' && !save.disabled) {
+                save.click();
+            }
+        });
+        input.focus();
+        input.select();
+    }
+
     // ------------------------------------------------------------------ wiring
 
     function bind() {
@@ -1863,6 +2009,7 @@
         installDeleteCard();
         installAutostartCard();
         installFileEditorEncoding();
+        installPortEditor();
         watchInstalling();
         if (window.location.pathname.indexOf("/auth/login") === 0) {
             installRegisterLink();
@@ -1886,6 +2033,7 @@
     window.addEventListener('popstate', function () {
         installNewServerButton();
         installFileEditorEncoding();
+        installPortEditor();
     });
     window.addEventListener('hashchange', installFileEditorEncoding);
     bind();

@@ -1,6 +1,6 @@
 # HYDRA Core - the client API
 
-HYDRA Core 1.2.4.
+HYDRA Core 1.2.5.
 
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
@@ -165,6 +165,7 @@ selector next to its Save button, UTF-8 until another encoding is picked for the
 | GET | `/api/client/servers/{id}/network/allocations` | every port this server may use - the primary first, then its extras, each with `id` (the port), `ip`, `ip_alias`, `port`, `notes` and `is_default` |
 | POST | `/api/client/servers/{id}/network/allocations` | assign the next free port from `ownedPorts`; answers with the allocation, or `400` with the reason when the container owns no spare port |
 | POST | `/api/client/servers/{id}/network/allocations/{port}` | `{"notes":"voice"}` - the note kept next to one of its ports |
+| PUT | `/api/client/servers/{id}/network/allocations/{port}` | `{"port":25570}` - move that port (primary or extra) to another number; the old number is free at once, `server.properties` follows, a port another server holds answers `409` naming it, the panel's own port and a number the server already has answer `422`, and a running server takes the new number on its next restart. The Network screen's "Change Port" button calls this |
 | POST | `/api/client/servers/{id}/network/allocations/{port}/primary` | make another of its ports the primary one; the old primary stays as an allocation, and `server.properties` follows the new one |
 | DELETE | `/api/client/servers/{id}/network/allocations/{port}` | release an extra port; the primary answers `400`, and a port of another server is `404` |
 | GET / POST | `/api/client/invites` | the invitation codes an administrator has handed out / mint one (`{max_uses, expires_in_days}`) |

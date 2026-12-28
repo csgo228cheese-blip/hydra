@@ -210,8 +210,18 @@ class CreateServerTest {
                 "the file editor's encoding selector is drawn by the script too");
         assertTrue(script.body().contains("items.indexOf(input.value) < 0"),
                 "a version from the previous provider's list is not kept when the provider changes");
+        assertTrue(script.body().contains("provider.value !== asked"),
+                "a late answer for the previous core's version list does not overwrite the one picked last");
+        assertTrue(script.body().contains("Loading versions..."),
+                "the old core's version is cleared while the new core's list is on its way");
+        assertTrue(script.body().contains("function notice("),
+                "the error banner the dialogs append exists: notice() used to be called without ever being defined,"
+                        + " which left a failed create silently stuck");
         assertTrue(script.body().contains("watchInstalling"),
                 "an installer screen refreshes itself once the install is over");
+        assertTrue(script.body().contains("data-hydra-port-edit")
+                        && script.body().contains("Change Port") && script.body().contains("method: 'PUT'"),
+                "the Network screen's rows offer a port change backed by the PUT allocation endpoint");
     }
 
     @Test
@@ -311,6 +321,41 @@ class CreateServerTest {
         assertEquals(409, second.statusCode(), second.body());
         assertTrue(panel.json(second).getAsJsonArray("errors").get(0).getAsJsonObject().get("detail")
                 .getAsString().contains("already has a proxy"));
+    }
+
+    @Test
+    void aProxyNamesTheServerOnThePublicPortAndMovingThatServerFreesIt(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.createServer("justchill");
+        panel.loginAsOwner();
+        Instance existing = panel.core().instances().stream().filter(i -> i.id().equals("justchill"))
+                .findFirst().orElseThrow();
+        int ownPort = existing.port();
+
+        // An old Hydra server keeps the port it always had - the public one - so the proxy has nowhere to go.
+        HttpResponse<String> moved = panel.put("/api/client/servers/justchill/network/allocations/" + ownPort,
+                "{\"port\":25565}");
+        assertEquals(200, moved.statusCode(), moved.body());
+
+        HttpResponse<String> refused = panel.post("/api/client/servers",
+                "{\"id\":\"gateway\",\"name\":\"Gateway\",\"provider\":\"velocity\",\"version\":\"1.21.4\","
+                        + "\"memoryMb\":512,\"cpus\":1}");
+        assertEquals(409, refused.statusCode(), refused.body());
+        String detail = panel.json(refused).getAsJsonArray("errors").get(0).getAsJsonObject().get("detail")
+                .getAsString();
+        assertTrue(detail.contains("justchill"), "the refusal names the server holding the port: " + detail);
+        assertTrue(detail.contains("Network"), "and the screen that moves it: " + detail);
+
+        // Moving that server out of the way frees the public port for the proxy.
+        HttpResponse<String> freed = panel.put("/api/client/servers/justchill/network/allocations/25565",
+                "{\"port\":" + ownPort + "}");
+        assertEquals(200, freed.statusCode(), freed.body());
+        HttpResponse<String> created = panel.post("/api/client/servers",
+                "{\"id\":\"gateway\",\"name\":\"Gateway\",\"provider\":\"velocity\",\"version\":\"1.21.4\","
+                        + "\"memoryMb\":512,\"cpus\":1}");
+        assertEquals(201, created.statusCode(), created.body());
+        assertEquals(25565, panel.core().instances().stream().filter(i -> i.id().equals("gateway"))
+                .findFirst().orElseThrow().port(), "the proxy takes the public port");
     }
 
     @Test

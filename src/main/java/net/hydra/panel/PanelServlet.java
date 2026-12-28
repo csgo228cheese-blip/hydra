@@ -1151,7 +1151,22 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                         "This network already has a proxy; a second one would fight it for the public port.");
                 return;
             }
-            port = config.primaryPort();
+            int publicPort = config.primaryPort();
+            // The public port belongs to the proxy, so a server already sitting on it has to move first. Naming
+            // that server and the screen that moves it turns a bare "port is already used" into something the
+            // operator can act on.
+            for (Instance holder : core.instances()) {
+                boolean holds = holder.port() == publicPort
+                        || holder.allocations().stream().anyMatch(allocation -> allocation.port() == publicPort);
+                if (holds) {
+                    fail(response, 409, "ConflictHttpException",
+                            "A proxy has to listen on the public port " + publicPort + ", and server <"
+                                    + holder.id() + "> uses it. Change that server's port in its Network screen,"
+                                    + " then create the proxy.");
+                    return;
+                }
+            }
+            port = publicPort;
         }
         try {
             Instance instance = (isProxy
@@ -4796,6 +4811,10 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 noteAllocation(response, instance, who, request, port);
                 return;
             }
+            if (("PUT".equals(method) || "PATCH".equals(method)) && action.isEmpty()) {
+                changeAllocationPort(response, instance, who, request, port);
+                return;
+            }
             if ("DELETE".equals(method) && action.isEmpty()) {
                 deleteAllocation(response, instance, who, request, port);
                 return;
@@ -4841,6 +4860,63 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         activity.record("server:allocation.notes", "Changed the note on port " + port + " of " + updated.name(),
                 actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
         json(response, 200, allocationItem(updated, port, notesOf(updated, port), port == updated.port(), request));
+    }
+
+    /**
+     * Moves one of the server's ports to another number.
+     *
+     * <p>An allocation is named by its port, so changing it is a move: the old number is free for any server at
+     * once, and the new one has to be free for this one - not the panel's own port and not a port another server
+     * holds, which is refused with that server named. A number the server itself already has is refused too: the
+     * screen has a separate button for making one of its ports the primary one. The files that carry the port
+     * (server.properties) follow at once; a running server takes the new number on its next restart, the same
+     * rule every other setting of a running server follows here.
+     */
+    private void changeAllocationPort(HttpServletResponse response, Instance instance, PanelTokens.Session who,
+                                      HttpServletRequest request, int port) throws IOException, CoreException {
+        JsonObject body = body(request);
+        int newPort = integer(body, "port", -1);
+        if (newPort < 1 || newPort > 65535) {
+            fail(response, 422, "ValidationException", "The port must be a number between 1 and 65535.");
+            return;
+        }
+        boolean primary = port == instance.port();
+        if (newPort == port) {
+            json(response, 200, allocationItem(instance, port, notesOf(instance, port), primary, request));
+            return;
+        }
+        if (newPort == config.listenPort()) {
+            fail(response, 422, "ValidationException", "Port " + newPort + " is where the panel itself listens.");
+            return;
+        }
+        for (Instance other : core.instances()) {
+            if (other.id().equals(instance.id())) {
+                continue;
+            }
+            boolean held = other.port() == newPort
+                    || other.allocations().stream().anyMatch(allocation -> allocation.port() == newPort);
+            if (held) {
+                fail(response, 409, "ConflictHttpException",
+                        "Port " + newPort + " is already used by server <" + other.id() + ">.");
+                return;
+            }
+        }
+        boolean own = newPort == instance.port()
+                || instance.allocations().stream().anyMatch(allocation -> allocation.port() == newPort);
+        if (own) {
+            fail(response, 422, "ValidationException", "Port " + newPort + " already belongs to this server.");
+            return;
+        }
+        String notes = notesOf(instance, port);
+        Instance moved = primary
+                ? instance.withPort(newPort)
+                : instance.withoutAllocation(port).withAllocation(newPort, notes);
+        Instance updated = core.update(moved);
+        activity.record("server:allocation.move", "Moved port " + port + " of " + updated.name() + " to " + newPort,
+                actorOf(who, request), updated.id(),
+                Map.of("allocation", String.valueOf(port), "port", String.valueOf(newPort)));
+        json(response, 200, allocationItem(updated, newPort, notesOf(updated, newPort), newPort == updated.port(),
+                request));
     }
 
     /**
