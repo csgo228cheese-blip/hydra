@@ -60,6 +60,29 @@ class CoreInstallTest {
     }
 
     @Test
+    void finishingAnInstallKeepsNetworkChangesMadeDuringDownload(@TempDir Path dir) throws Exception {
+        try (Core core = core(dir)) {
+            Instance original = core.create(Instance.server("survival", 25566));
+            Path jar = Files.writeString(dir.resolve("paper.jar"), "the jar");
+            core.install("survival", software(jar, "1.21.4", Downloader.digest(jar, "SHA-256")), line -> {
+                if (line.contains("verified and in place")) {
+                    try {
+                        core.update(original.withPort(25568).withAllocation(25569, "voice"));
+                    } catch (CoreException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            Instance installed = core.instances().get(0);
+            assertEquals(25568, installed.port());
+            assertEquals("voice", installed.allocations().get(0).notes());
+            assertEquals("paper.jar", installed.jar());
+            assertThrows(CoreException.class, () -> core.create(Instance.server("other", 25570)
+                    .withAllocation(25569, "duplicate")));
+        }
+    }
+
+    @Test
     void aDownloadThatFailsItsChecksumLeavesTheServerAsItWas(@TempDir Path dir) throws Exception {
         Core core = core(dir);
         core.create(Instance.server("survival", 25566));

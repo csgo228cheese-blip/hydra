@@ -91,7 +91,10 @@ public final class Adoption {
             takenIds.add(instance.id());
         }
         Set<Integer> takenPorts = new HashSet<>();
-        known.forEach(instance -> takenPorts.add(instance.port()));
+        for (Instance instance : known) {
+            takenPorts.add(instance.port());
+            instance.allocations().forEach(extra -> takenPorts.add(extra.port()));
+        }
 
         List<Path> directories = new ArrayList<>();
         directories.addAll(listServers(instancesRoot));
@@ -353,7 +356,7 @@ public final class Adoption {
         return "";
     }
 
-    /** The Java a Minecraft version needs: 8 up to 1.16, 17 from 1.18, 21 from 1.20.5. */
+    /** The Java a Minecraft version needs: 8 up to 1.16, 17 from 1.17, 21 from 1.20.5, 25 from 26.1. */
     public static String javaForMinecraft(String version) {
         if (version == null || version.isBlank()) {
             return "";
@@ -371,6 +374,9 @@ public final class Adoption {
             patch = matcher.group(3) == null ? 0 : Integer.parseInt(matcher.group(3));
         } catch (NumberFormatException e) {
             return "";
+        }
+        if (major == 26 && minor >= 1) {
+            return "25";
         }
         if (major != 1) {
             return "";

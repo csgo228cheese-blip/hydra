@@ -46,6 +46,13 @@ class AdoptionTest {
                 root.resolve("data").resolve("servers.json"), List.of(known), config());
     }
 
+    @Test
+    void adoptionRespectsExtraPortsOnExistingServers(@TempDir Path root) throws IOException {
+        server(root, "other", "server-port=25566");
+        Instance known = Instance.server("original", 25565).withAllocation(25566, "voice");
+        assertEquals(25567, scan(root, known).adopted().get(0).port());
+    }
+
     /** The state of a folder, so a test can prove a migration changed nothing inside it. */
     private static List<String> fingerprint(Path directory) throws IOException {
         List<String> entries = new ArrayList<>();
@@ -196,6 +203,7 @@ class AdoptionTest {
 
     @Test
     void theJavaVersionComesFromWhatTheJarSays(@TempDir Path root) throws IOException {
+        assertEquals("25", Adoption.javaForMinecraft("26.1.2"));
         assertEquals("21", Adoption.javaForMinecraft("1.21.4"));
         assertEquals("21", Adoption.javaForMinecraft("1.20.5"));
         assertEquals("17", Adoption.javaForMinecraft("1.20.4"));

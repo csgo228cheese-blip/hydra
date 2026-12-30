@@ -208,7 +208,7 @@ class CreateServerTest {
                 "and only while the address is the list of servers");
         assertTrue(script.body().contains("hydra-encoding-select"),
                 "the file editor's encoding selector is drawn by the script too");
-        assertTrue(script.body().contains("items.indexOf(input.value) < 0"),
+        assertTrue(script.body().contains("items.indexOf(preferred) >= 0"),
                 "a version from the previous provider's list is not kept when the provider changes");
         assertTrue(script.body().contains("provider.value !== asked"),
                 "a late answer for the previous core's version list does not overwrite the one picked last");
@@ -248,6 +248,10 @@ class CreateServerTest {
         assertTrue(ids.containsAll(List.of("paper", "purpur", "vanilla", "fabric", "velocity", "folia")));
 
         JsonObject versions = panel.json(panel.get("/api/client/software/paper/versions"));
+        assertEquals("1.21.4", versions.get("default_version").getAsString());
+        assertEquals(25565, choices.getAsJsonArray("data").asList().stream().map(e -> e.getAsJsonObject())
+                .filter(e -> e.get("id").getAsString().equals("velocity")).findFirst().orElseThrow()
+                .get("port").getAsInt());
         assertEquals(List.of("1.21.4"), versions.getAsJsonArray("data").asList().stream()
                 .map(com.google.gson.JsonElement::getAsString).toList());
     }
@@ -375,16 +379,53 @@ class CreateServerTest {
     }
 
     @Test
-    void aProviderThisCoreCannotServeFailsVisibly(@TempDir Path root) throws Exception {
+    void aForgeServerStartsThroughThePanelWithoutAServerJar(@TempDir Path root) throws Exception {
         panel = start(root);
         panel.loginAsOwner();
+        Instance server = Instance.server("modded", 25566)
+                .withSoftware("forge", "1.21.4")
+                .withLaunch(net.hydra.core.LaunchMode.ARGS_FILE, "unix_args.txt");
+        panel.core().create(server);
+        Files.writeString(panel.core().instanceDirectory("modded").resolve("unix_args.txt"), "-version");
+        HttpResponse<String> response = panel.post("/api/client/servers/modded/power", "{\"signal\":\"start\"}");
+        assertEquals(204, response.statusCode(), response.body());
+    }
 
+    @Test
+    void invalidChoicesLeaveNoServerBehind(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+        for (String fields : List.of("\"provider\":\"bedrock\"", "\"provider\":\"neoforge\"",
+                "\"port\":25566.9", "\"port\":\"abc\"", "\"memoryMb\":2048.9", "\"cpus\":1.5")) {
+            HttpResponse<String> response = panel.post("/api/client/servers", "{\"id\":\"bad\"," + fields + "}");
+            assertEquals(422, response.statusCode(), response.body());
+        }
+        assertTrue(panel.core().instances().isEmpty());
+    }
+
+    @Test
+    void autoPortSkipsExtraAllocationsAndCustomIsReadyForUpload(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
+        panel.core().create(Instance.server("first", 25568).withAllocation(25566, "voice"));
+        HttpResponse<String> response = panel.post("/api/client/servers",
+                "{\"id\":\"second\",\"provider\":\"custom\"}");
+        assertEquals(201, response.statusCode(), response.body());
+        assertFalse(panel.json(response).getAsJsonObject("attributes").get("is_installing").getAsBoolean());
+        assertEquals(25567, panel.core().instances().stream().filter(i -> i.id().equals("second"))
+                .findFirst().orElseThrow().port());
+    }
+
+    @Test
+    void failedInitialInstallKeepsTheTargetForRetry(@TempDir Path root) throws Exception {
+        panel = start(root);
+        panel.loginAsOwner();
         assertEquals(201, panel.post("/api/client/servers",
-                "{\"id\":\"survival\",\"name\":\"Survival\",\"provider\":\"bedrock\",\"version\":\"1.21\"}")
-                .statusCode());
+                "{\"id\":\"survival\",\"provider\":\"paper\",\"version\":\"1.20.1\"}").statusCode());
         awaitInstallFinished("survival");
-
-        assertTrue(panel.core().instances().get(0).software().isEmpty(), "nothing was installed");
+        Instance instance = panel.core().instances().get(0);
+        assertEquals("paper", instance.software());
+        assertEquals("1.20.1", instance.softwareVersion());
         List<String> console = panel.core().runtimeFor("survival").console().tail(20);
         assertTrue(console.stream().anyMatch(line -> line.contains("install failed")), console.toString());
     }

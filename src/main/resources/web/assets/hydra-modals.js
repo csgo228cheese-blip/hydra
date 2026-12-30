@@ -43,8 +43,8 @@
         button: 'style-module_tpzh9TL4 style-module_G19Z2bxH',
         text: 'style-module_ATwWHiM7',
         danger: 'style-module_TENjnzzX',
-        small: 'style-module_LtOQWOo2',
-        square: 'style-module_JOR3dDvS',
+        small: 'style-module_JOR3dDvS',
+        square: 'style-module_LtOQWOo2',
         input: 'form-input styles-module_TkuF28YG',
         // Literally their checkbox: the class list their Input component renders, read from the file manager.
         checkbox: 'Input-sc-19rce1w-0 lbwZzj',
@@ -164,6 +164,7 @@
         panel.style.transition = 'opacity 150ms ease-out, transform 150ms ease-out';
         var content = element('div', C.content);
         var column = element('div', C.column);
+        content.style.overscrollBehavior = 'contain';
         var titleBox = element('div');
 
         var heading = element('h2', C.title, titleText);
@@ -184,6 +185,7 @@
 
         var closeButton = element('button', C.button + ' ' + C.text + ' ' + C.small + ' ' + C.square);
         closeButton.type = 'button';
+        closeButton.setAttribute('aria-label', 'Close');
         closeButton.appendChild(icon(ICON_CLOSE, C.closeIcon));
         var closeBox = element('div', C.closeBox);
         closeBox.appendChild(closeButton);
@@ -215,6 +217,9 @@
             }
         };
         var onKey = function (event) {
+            if (event.key === 'Escape' && panel.querySelector('[aria-expanded="true"]')) {
+                return; // Let the open picker handle Escape first.
+            }
             if (event.key === 'Escape') {
                 event.preventDefault();
                 dismiss();
@@ -266,6 +271,12 @@
         return {
             panel: panel,
             body: body,
+            pinTitle: function () {
+                titleRow.style.padding = '1.25rem 4rem 0 1.5rem';
+                panel.insertBefore(titleRow, content);
+                content.style.paddingTop = '0';
+                column.style.maxHeight = 'min(70vh, calc(100dvh - 9rem))';
+            },
             footer: footer,
             close: dismiss,
             /** One of their buttons, in the variant the caller asks for. */
@@ -428,13 +439,19 @@
         var button = element('button', C.select + ' text-left');
         button.type = 'button';
         button.setAttribute('style', SELECT_CARET + 'cursor:pointer');
-        var panel = element('div', 'absolute z-10 mt-1 w-full rounded shadow');
-        panel.setAttribute('style', 'max-height:15rem;overflow-y:auto;background:#374151;border:1px solid #4b5563');
+        button.id = id + '-button';
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', id + '-options');
+        var panel = element('div', 'mt-1 w-full rounded shadow');
+        panel.id = id + '-options';
+        panel.setAttribute('style', 'background:#374151;border:1px solid #4b5563');
         panel.style.display = 'none';
         var filter = element('input', C.input);
-        filter.placeholder = 'Type to filter';
+        filter.placeholder = 'Filter versions';
+        filter.setAttribute('aria-label', filter.placeholder);
         filter.setAttribute('style', 'margin:6px;width:calc(100% - 12px)');
         var list = element('div');
+        list.style.cssText = 'max-height:min(12rem,30vh);overflow-y:auto;overscroll-behavior:contain';
         panel.appendChild(filter);
         panel.appendChild(list);
         wrapper.appendChild(button);
@@ -442,10 +459,27 @@
         wrapper.appendChild(input);
         var items = [];
         var onChange = null;
+        var close = function () {
+            panel.style.display = 'none';
+            button.setAttribute('aria-expanded', 'false');
+        };
+        wrapper.addEventListener('focusout', function (event) {
+            if (event.relatedTarget && !wrapper.contains(event.relatedTarget)) {
+                close();
+            }
+        });
+        wrapper.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && panel.style.display !== 'none') {
+                event.preventDefault();
+                close();
+                button.focus();
+            }
+        });
         var choose = function (value) {
             input.value = value;
             button.textContent = value;
-            panel.style.display = 'none';
+            close();
+            button.focus();
             if (onChange) {
                 onChange();
             }
@@ -455,7 +489,7 @@
             list.innerHTML = '';
             items.filter(function (value) {
                 return !needle || value.toLowerCase().indexOf(needle) >= 0;
-            }).slice(0, 200).forEach(function (value) {
+            }).forEach(function (value) {
                 var row = element('button', 'block w-full text-left px-3 py-2 text-sm');
                 row.type = 'button';
                 row.textContent = value;
@@ -467,40 +501,52 @@
                 });
                 list.appendChild(row);
             });
+            if (!list.childElementCount) {
+                list.appendChild(element('p', 'px-3 py-2 text-sm', 'No matching versions'));
+            }
+            list.scrollTop = 0;
         };
         button.addEventListener('click', function (event) {
             event.preventDefault();
             var open = panel.style.display !== 'none';
             panel.style.display = open ? 'none' : 'block';
+            button.setAttribute('aria-expanded', String(!open));
             if (!open) {
                 filter.value = '';
                 paint();
-                filter.focus();
+                panel.scrollIntoView({ block: 'nearest' });
+                filter.focus({ preventScroll: true });
             }
         });
         filter.addEventListener('input', paint);
+        filter.addEventListener('keydown', function (event) {
+            var first = list.querySelector('button');
+            if (first && event.key === 'Enter') {
+                event.preventDefault();
+                first.click();
+            } else if (first && event.key === 'ArrowDown') {
+                first.focus();
+            }
+        });
         return {
             input: input,
             element: wrapper,
+            close: close,
             /** Clears the choice while another list is on its way, so the old core's version is never submitted. */
             reset: function (label) {
                 items = [];
                 onChange = null;
                 input.value = '';
-                button.textContent = label || 'None';
-                panel.style.display = 'none';
+                button.textContent = label;
+                button.disabled = true;
+                close();
             },
-            render: function (values, changed) {
+            render: function (values, preferred, changed) {
                 items = values.slice();
-                onChange = changed || null;
-                // A provider change replaces the whole list: the version chosen from the previous list (Paper's
-                // newest, say) is not a version of the new one. Keeping it asked Velocity to install Minecraft
-                // 26.4.1 and fail, while the picker still looked like it had a sensible choice.
-                if (items.indexOf(input.value) < 0) {
-                    input.value = items.length ? items[0] : '';
-                    button.textContent = items.length ? items[0] : 'None';
-                }
-                paint();
+                onChange = changed;
+                button.disabled = false;
+                input.value = items.indexOf(preferred) >= 0 ? preferred : items[0];
+                button.textContent = input.value;
                 if (onChange) {
                     onChange();
                 }
@@ -509,33 +555,51 @@
     }
 
     function newServer() {
-        if (!admin()) {
+        if (!admin() || document.getElementById('hydra-provider')) {
             return;
         }
         var view = dialog('Create Server');
-        var lead = element('p', '', 'Pick a core, and the core downloads it and verifies it before the server'
-            + ' ever starts.');
-        view.body.appendChild(lead);
-
+        view.pinTitle();
+        var identity = element('div', C.row);
+        identity.style.gridTemplateColumns = 'repeat(auto-fit, minmax(min(100%, 13rem), 1fr))';
+        var nameBox = element('div');
+        var idBox = element('div');
+        identity.appendChild(nameBox);
+        identity.appendChild(idBox);
+        view.body.appendChild(identity);
         var nameLabel = element('label', C.label + ' mt-6', 'Name');
         nameLabel.setAttribute('for', 'hydra-name');
-        view.body.appendChild(nameLabel);
+        nameBox.appendChild(nameLabel);
         var name = element('input', C.input);
         name.id = 'hydra-name';
         name.placeholder = 'Survival';
         name.autocomplete = 'off';
-        view.body.appendChild(name);
+        nameBox.appendChild(name);
 
         var idLabel = element('label', C.label + ' mt-6', 'Identifier (the folder name)');
         idLabel.setAttribute('for', 'hydra-id');
-        view.body.appendChild(idLabel);
+        idBox.appendChild(idLabel);
         var identifier = element('input', C.input);
         identifier.id = 'hydra-id';
         identifier.placeholder = 'survival';
-        identifier.minLength = 3;
-        identifier.maxLength = 32;
+        identifier.required = true;
+        identifier.maxLength = 36;
+        identifier.pattern = '[a-z0-9][a-z0-9_\\-]{0,35}';
+        identifier.title = 'Use lowercase letters, digits, hyphens and underscores. Start with a letter or digit.';
+        var customId = false;
+        var cyrillic = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя';
+        var latin = 'a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch - y - e yu ya'.split(' ');
+        identifier.addEventListener('input', function () { customId = !!identifier.value; });
+        name.addEventListener('input', function () {
+            if (!customId) {
+                identifier.value = name.value.toLowerCase().replace(/[а-яё]/g, function (letter) {
+                    return latin[cyrillic.indexOf(letter)];
+                }).replace(/[^a-z0-9_-]+/g, '-')
+                    .replace(/^[-_]+|-+$/g, '').slice(0, identifier.maxLength);
+            }
+        });
         identifier.autocomplete = 'off';
-        view.body.appendChild(identifier);
+        idBox.appendChild(identifier);
 
         // A core, or a modpack that brings its own loader and Minecraft version.
         var modeLabel = element('label', C.label + ' mt-6', 'What is being installed');
@@ -548,22 +612,29 @@
         view.body.appendChild(mode);
 
         var core = element('div');
-        core.appendChild(element('div', C.label + ' mt-6', 'Software'));
+        var providerLabel = element('label', C.label + ' mt-6', 'Software');
+        providerLabel.htmlFor = 'hydra-provider';
+        core.appendChild(providerLabel);
         var provider = select();
         provider.id = 'hydra-provider';
         core.appendChild(provider);
-        core.appendChild(element('div', C.label + ' mt-6', 'Minecraft version'));
-        // A native select draws its own popup, and a Minecraft version list is a hundred entries long: on a short
-        // screen that popup runs off the bottom and its last entries cannot be reached. This is the same list in a
-        // box of ours: a bounded height, its own scrollbar, and a filter, because the version somebody wants is
-        // rarely the one that happens to be first. It answers exactly as the select did: version.value is the
-        // choice, so the rest of this dialog is unchanged.
+        var providerNote = element('p', 'text-sm text-neutral-200 mt-1');
+        core.appendChild(providerNote);
+        var versionLabel = element('label', C.label + ' mt-6', 'Minecraft version');
+        versionLabel.htmlFor = 'hydra-version-button';
+        core.appendChild(versionLabel);
         var picker = boundedPicker('hydra-version');
         picker.reset('Loading versions...');
         var version = picker.input;
         core.appendChild(picker.element);
-        var buildNote = element('p', C.help, '');
+        var buildNote = element('p', 'text-sm text-neutral-200 mt-1', '');
+        buildNote.setAttribute('role', 'status');
+        buildNote.style.overflowWrap = 'anywhere';
         core.appendChild(buildNote);
+        var retry = element('button', C.button + ' ' + C.small + ' mt-1', 'Retry');
+        retry.type = 'button';
+        retry.style.display = 'none';
+        core.appendChild(retry);
         view.body.appendChild(core);
 
         var pack = element('div');
@@ -606,15 +677,21 @@
         packVersions.id = 'hydra-pack-versions';
         pack.appendChild(packVersions);
 
-        var plan = element('p', C.help);
+        var plan = element('p', 'text-sm text-neutral-200 mt-1');
         plan.style.display = 'none';
+        plan.style.overflowWrap = 'anywhere';
         pack.appendChild(plan);
+        var retryPack = element('button', C.button + ' ' + C.small + ' mt-1', 'Retry');
+        retryPack.type = 'button';
+        retryPack.style.display = 'none';
+        pack.appendChild(retryPack);
         var warning = element('div', 'mt-4');
         warning.style.display = 'none';
         pack.appendChild(warning);
         view.body.appendChild(pack);
 
         var limits = element('div', C.row + ' mt-6');
+        limits.style.alignItems = 'end';
         var memoryBox = element('div');
         var memoryLabel = element('label', C.label, 'Memory (MB)');
         memoryLabel.setAttribute('for', 'hydra-memory');
@@ -623,7 +700,7 @@
         memory.id = 'hydra-memory';
         memory.type = 'number';
         memory.min = 128;
-        memory.step = 128;
+        memory.required = true;
         memory.value = 2048;
         memoryBox.appendChild(memory);
         var cpusBox = element('div');
@@ -634,106 +711,189 @@
         cpus.id = 'hydra-cpus';
         cpus.type = 'number';
         cpus.min = 1;
-        cpus.max = 64;
+        cpus.max = 256;
+        cpus.required = true;
         cpus.value = 2;
         cpusBox.appendChild(cpus);
         limits.appendChild(memoryBox);
         limits.appendChild(cpusBox);
         view.body.appendChild(limits);
 
-        var diskLabel = element('label', C.label + ' mt-6', 'Disk limit (MB, 0 for no limit)');
+        var diskBox = element('div');
+        var portBox = element('div');
+        limits.appendChild(diskBox);
+        limits.appendChild(portBox);
+        var diskLabel = element('label', C.label, 'Disk (MB, 0 = unlimited)');
         diskLabel.setAttribute('for', 'hydra-disk');
-        view.body.appendChild(diskLabel);
+        diskBox.appendChild(diskLabel);
         var disk = element('input', C.input);
         disk.id = 'hydra-disk';
         disk.type = 'number';
         disk.min = 0;
-        disk.step = 1024;
+        disk.max = 2097152;
+        disk.required = true;
         disk.value = 0;
-        view.body.appendChild(disk);
+        diskBox.appendChild(disk);
 
-        var portLabel = element('label', C.label + ' mt-6', 'Port (leave empty for the next free one)');
+        var portLabel = element('label', C.label, 'Port (optional)');
         portLabel.setAttribute('for', 'hydra-port');
-        view.body.appendChild(portLabel);
+        portBox.appendChild(portLabel);
         var port = element('input', C.input);
         port.id = 'hydra-port';
         port.type = 'number';
         port.min = 1;
         port.max = 65535;
         port.placeholder = 'auto';
-        view.body.appendChild(port);
+        portBox.appendChild(port);
 
-        var choice = { source: '', projectId: '', fileId: '', plan: null };
-        var packWarning = null;
+        var choice = null;
+        var coreRequest = 0;
+        var packRequest = 0;
+        var coreReady = false;
+        var saving = false;
+        var manualPort = '';
+        var errors = element('div');
+        errors.setAttribute('role', 'alert');
+        view.body.appendChild(errors);
 
-        var catalogue = function (url) {
-            return fetch(url, { credentials: 'same-origin' }).then(function (response) {
-                return response.json().catch(function () { return {}; }).then(function (payload) {
-                    if (!response.ok) {
-                        throw new Error(detailOf(payload, 'request failed: ' + response.status));
-                    }
-                    return payload.data || [];
-                });
-            });
-        };
+        function fail(failure) {
+            errors.replaceChildren(notice('danger', failure.message));
+            errors.scrollIntoView({ block: 'nearest' });
+        }
 
-        var fillVersions = function () {
-            buildNote.textContent = '';
+        function updateAction() {
+            create.disabled = saving || (mode.value === 'modpack' ? !choice : !coreReady);
+        }
+
+        function updatePort() {
+            var selected = provider.selectedOptions[0];
+            var fixed = mode.value === 'core' && selected && selected.dataset.port;
+            if (!port.disabled) {
+                manualPort = port.value;
+            }
+            port.disabled = !!fixed;
+            port.value = fixed || manualPort;
+            portLabel.textContent = fixed ? 'Public port (proxy)' : 'Port (optional)';
+        }
+
+        async function request(url, data) {
+            var options = { credentials: 'same-origin' };
+            if (data) {
+                options.method = 'POST';
+                options.headers = { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() };
+                options.body = JSON.stringify(data);
+            }
+            var response = await fetch(url, options);
+            if (!response.ok) {
+                throw new Error(await showError(response));
+            }
+            return response.json();
+        }
+
+        function coreStatus(message, again) {
+            buildNote.textContent = message;
+            retry.style.display = again ? '' : 'none';
+            retry.onclick = again || null;
+            updateAction();
+        }
+
+        async function previewBuild() {
+            var ticket = ++coreRequest;
             var asked = provider.value;
-            return catalogue('/api/client/software/' + encodeURIComponent(asked) + '/versions').then(function (versions) {
-                // The operator may have picked another core while this list was on its way (Paper's list is the
-                // slow one: every version is probed for a build). The core they picked last owns the field; an
-                // answer for an older choice would otherwise put the old core's versions back under the new
-                // core's name, which is how Velocity ended up asking for Paper's 26.4.1.
-                if (provider.value !== asked) {
+            var wanted = version.value;
+            coreReady = false;
+            coreStatus('Checking build...');
+            try {
+                var info = await request('/api/client/software/' + encodeURIComponent(asked)
+                    + '/versions/' + encodeURIComponent(wanted));
+                if (ticket !== coreRequest) {
                     return;
                 }
-                picker.render(versions, function () {
-                    // Which build would be installed, and whether a stable one exists yet: a version Paper has
-                    // published but not yet cut a stable build of is worth offering, and worth saying out loud.
-                    buildNote.textContent = '';
-                    var wanted = version.value;
-                    if (!wanted) {
-                        return;
-                    }
-                    fetch('/api/client/software/' + encodeURIComponent(asked) + '/versions/'
-                        + encodeURIComponent(wanted), { credentials: 'same-origin' }).then(function (response) {
-                        return response.json().catch(function () { return {}; });
-                    }).then(function (payload) {
-                        if (provider.value !== asked || version.value !== wanted) {
-                            return;
-                        }
-                        if (payload.stable_build === false) {
-                            buildNote.textContent = 'No stable build of ' + payload.version + ' is published yet;'
-                                + ' build ' + payload.build + ' is experimental and is what an install would use.';
-                        }
-                    }).catch(function () {
-                        // A note that cannot be read is not a reason to refuse an install.
-                    });
-                });
-            });
-        };
+                coreReady = true;
+                var details = info.build ? 'Build ' + info.build + ' · ' : '';
+                coreStatus(details + 'Java ' + info.minimum_java
+                    + (info.stable_build === false ? ' · Experimental build' : ''));
+            } catch (failure) {
+                if (ticket === coreRequest) {
+                    coreStatus(failure.message, previewBuild);
+                }
+            }
+        }
 
-        var setMode = function () {
+        async function fillVersions() {
+            var ticket = ++coreRequest;
+            var asked = provider.value;
+            var selected = provider.selectedOptions[0];
+            var custom = asked === 'custom';
+            coreReady = custom;
+            errors.replaceChildren();
+            updatePort();
+            providerNote.textContent = selected.title;
+            picker.reset('Loading versions...');
+            picker.element.style.display = versionLabel.style.display = custom ? 'none' : '';
+            versionLabel.textContent = selected.dataset.port ? selected.textContent + ' version' : 'Minecraft version';
+            coreStatus('');
+            if (custom) {
+                return;
+            }
+            try {
+                var payload = await request('/api/client/software/' + encodeURIComponent(asked) + '/versions');
+                if (ticket !== coreRequest || provider.value !== asked) {
+                    return;
+                }
+                if (!payload.data.length) {
+                    throw new Error('No versions available for ' + selected.textContent + '.');
+                }
+                picker.render(payload.data, payload.default_version, previewBuild);
+            } catch (failure) {
+                if (ticket === coreRequest) {
+                    picker.reset('Versions unavailable');
+                    coreStatus(failure.message, fillVersions);
+                }
+            }
+        }
+
+        async function loadProviders() {
+            provider.disabled = true;
+            coreStatus('Loading software...');
+            try {
+                var catalogue = await request('/api/client/software');
+                if (!catalogue.data.length) {
+                    throw new Error('No software available.');
+                }
+                provider.replaceChildren();
+                catalogue.data.forEach(function (entry) {
+                    var node = option(entry.id, entry.name);
+                    node.title = entry.note || '';
+                    if (entry.port) {
+                        node.dataset.port = entry.port;
+                    }
+                    provider.appendChild(node);
+                });
+                provider.disabled = false;
+                fillVersions();
+            } catch (failure) {
+                coreStatus(failure.message, loadProviders);
+            }
+        }
+
+        function setMode() {
             var isPack = mode.value === 'modpack';
+            picker.close();
             core.style.display = isPack ? 'none' : '';
             pack.style.display = isPack ? '' : 'none';
-            if (!isPack && packWarning) {
-                packWarning.style.display = 'none';
-            }
-        };
+            errors.replaceChildren();
+            updatePort();
+            updateAction();
+        }
         mode.addEventListener('change', setMode);
 
         var showPackWarning = function (plan) {
-            warning.innerHTML = '';
-            if (packWarning) {
-                packWarning.remove();
-                packWarning = null;
-            }
+            warning.replaceChildren();
             if (!plan.needs_confirmation) {
                 return;
             }
-            packWarning = notice('warning', plan.note || 'This pack has no server build.');
+            var packWarning = notice('warning', plan.note || 'This pack has no server build.');
             var confirmLabel = element('label', 'flex items-center mt-3 text-sm text-neutral-200 cursor-pointer'
                 + ' select-none');
             var confirmed = element('input', C.checkbox + ' mr-2');
@@ -742,187 +902,169 @@
             confirmLabel.appendChild(confirmed);
             confirmLabel.appendChild(element('span', '', 'Install it anyway, accepting that some mods may stop'
                 + ' the server from starting'));
-            packWarning.appendChild(confirmLabel);
             warning.appendChild(packWarning);
+            warning.appendChild(confirmLabel);
             warning.style.display = '';
         };
 
-        var loadPackVersions = function () {
-            var source = packSource.value;
-            var project = results.value;
-            packVersions.innerHTML = '';
+        // Invalidate the previous plan and its confirmation before every dependent request.
+        function resetPack(message, retryAction) {
+            choice = null;
+            retryPack.style.display = retryAction ? '' : 'none';
+            retryPack.onclick = retryAction || null;
+            warning.replaceChildren();
             warning.style.display = 'none';
-            plan.style.display = 'none';
-            choice.projectId = project;
-            if (!project) {
-                return Promise.resolve();
-            }
-            return fetch('/api/client/modpacks/' + source + '/' + project + '/versions')
-                .then(function (response) {
-                    return response.json().catch(function () { return {}; }).then(function (body) {
-                        if (!response.ok) {
-                            throw new Error(detailOf(body, 'the versions could not be read: ' + response.status));
-                        }
-                        (body.data || []).forEach(function (entry) {
-                            packVersions.appendChild(option(entry.attributes.id, entry.attributes.name + ' - MC '
-                                + entry.attributes.minecraft + ' ' + entry.attributes.loader));
-                        });
-                    });
-                });
-        };
+            errors.replaceChildren();
+            plan.textContent = message;
+            plan.style.display = message ? '' : 'none';
+            updateAction();
+            return ++packRequest;
+        }
 
-        var readPlan = function () {
-            choice.source = packSource.value;
-            choice.projectId = results.value;
-            choice.fileId = packVersions.value;
-            if (!choice.projectId) {
-                return Promise.resolve();
+        async function readPlan() {
+            var ticket = resetPack('Reading the pack...');
+            var selection = { source: packSource.value, projectId: results.value, fileId: packVersions.value };
+            try {
+                var reply = await request('/api/client/modpacks/plan', selection);
+                if (ticket !== packRequest) {
+                    return;
+                }
+                var found = reply.attributes;
+                plan.textContent = found.project_name + ' ' + found.version_name + ' - Minecraft '
+                    + found.minecraft + ', ' + found.loader + ' ' + found.loader_version + ', ' + found.mods
+                    + ' file(s)' + (found.client_only ? (', ' + found.client_only + ' client-only left out')
+                    : '') + (found.note && !found.needs_confirmation ? ('. ' + found.note) : '');
+                showPackWarning(found);
+                choice = { selection: selection, plan: found };
+                updateAction();
+            } catch (failure) {
+                if (ticket === packRequest) {
+                    resetPack(failure.message, readPlan);
+                }
             }
-            plan.style.display = '';
-            plan.textContent = 'Reading the pack: its loader and its Minecraft version come from inside it...';
-            return fetch('/api/client/modpacks/plan', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
-                body: JSON.stringify({ source: choice.source, projectId: choice.projectId, fileId: choice.fileId })
-            }).then(function (response) {
-                return response.json().catch(function () { return {}; }).then(function (body) {
-                    if (!response.ok) {
-                        throw new Error(detailOf(body, 'the pack could not be read: ' + response.status));
-                    }
-                    choice.plan = body.attributes;
-                    var found = choice.plan;
-                    plan.textContent = found.project_name + ' ' + found.version_name + ' - Minecraft '
-                        + found.minecraft + ', ' + found.loader + ' ' + found.loader_version + ', ' + found.mods
-                        + ' file(s)' + (found.client_only ? (', ' + found.client_only + ' client-only left out')
-                        : '') + (found.note ? ('. ' + found.note) : '');
-                    showPackWarning(found);
-                });
-            });
-        };
+        }
 
-        var lastNotice = null;
-        var fail = function (failure) {
-            // One refusal at a time: a second attempt replaces what the first one said instead of stacking it.
-            if (lastNotice && lastNotice.parentNode) {
-                lastNotice.parentNode.removeChild(lastNotice);
+        async function loadPackVersions() {
+            var ticket = resetPack('Loading versions...');
+            packVersions.replaceChildren();
+            try {
+                var reply = await request('/api/client/modpacks/' + packSource.value + '/'
+                    + encodeURIComponent(results.value) + '/versions');
+                if (ticket !== packRequest) {
+                    return;
+                }
+                reply.data.forEach(function (entry) {
+                    var release = entry.attributes;
+                    packVersions.appendChild(option(release.id, release.name + ' - MC '
+                        + release.minecraft + ' ' + release.loader));
+                });
+                if (packVersions.value) {
+                    readPlan();
+                } else {
+                    resetPack('No versions found for this pack.');
+                }
+            } catch (failure) {
+                if (ticket === packRequest) {
+                    resetPack(failure.message, loadPackVersions);
+                }
             }
-            lastNotice = notice('danger', failure.message);
-            view.body.appendChild(lastNotice);
-        };
+        }
 
-        find.addEventListener('click', function () {
-            fetch('/api/client/modpacks/search?source=' + packSource.value + '&q='
-                + encodeURIComponent(packQuery.value)).then(function (response) {
-                return response.json().catch(function () { return {}; }).then(function (body) {
-                    if (!response.ok) {
-                        throw new Error(detailOf(body, 'the search failed: ' + response.status));
-                    }
-                    results.innerHTML = '';
-                    (body.data || []).forEach(function (entry) {
-                        results.appendChild(option(entry.attributes.id, entry.attributes.title + ' - '
-                            + (entry.attributes.description || '').slice(0, 90)));
-                    });
-                    plan.style.display = '';
-                    plan.textContent = (body.data || []).length + ' pack(s) found. Pick one.';
-                    return loadPackVersions();
+        function resetSearch() {
+            results.replaceChildren();
+            packVersions.replaceChildren();
+            resetPack('');
+        }
+
+        find.addEventListener('click', async function () {
+            resetSearch();
+            var ticket = resetPack('Searching...');
+            try {
+                var reply = await request('/api/client/modpacks/search?source=' + packSource.value + '&q='
+                    + encodeURIComponent(packQuery.value));
+                if (ticket !== packRequest) {
+                    return;
+                }
+                reply.data.forEach(function (entry) {
+                    var item = entry.attributes;
+                    results.appendChild(option(item.id, item.title + ' - ' + (item.description || '').slice(0, 90)));
                 });
-            }).catch(fail);
+                if (results.options.length === 1) {
+                    results.selectedIndex = 0;
+                    loadPackVersions();
+                } else if (results.options.length) {
+                    resetPack('Choose a pack to load its versions.');
+                } else {
+                    resetPack('No packs found.');
+                }
+            } catch (failure) {
+                if (ticket === packRequest) {
+                    resetPack(failure.message, function () { find.click(); });
+                }
+            }
         });
-        results.addEventListener('change', function () {
-            loadPackVersions().catch(fail);
+        packQuery.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter') {
+                find.click();
+            }
         });
-        packVersions.addEventListener('change', function () {
-            readPlan().catch(fail);
-        });
-        packSource.addEventListener('change', function () {
-            results.innerHTML = '';
-            packVersions.innerHTML = '';
-            plan.style.display = 'none';
-            warning.style.display = 'none';
-        });
+        results.addEventListener('change', loadPackVersions);
+        packVersions.addEventListener('change', readPlan);
+        packSource.addEventListener('change', resetSearch);
 
         // Cancel first, the action second: the order their own dialogs use.
         view.addButton('Cancel', C.text, function () { view.close(); });
-        view.addButton('Create Server', null, function (button) {
+        var create = view.addButton('Create Server', null, async function () {
+            errors.replaceChildren();
             var isPack = mode.value === 'modpack';
-            if (isPack && !choice.projectId) {
-                fail(new Error('Pick a modpack first, then its version.'));
+            if (saving || (isPack ? !choice : !coreReady)) {
                 return;
             }
-            if (isPack && !choice.plan) {
-                fail(new Error('Read the pack first: pick a version.'));
-                return;
-            }
-            var confirmed = document.getElementById('hydra-pack-confirmed');
+            var confirmed = warning.querySelector('#hydra-pack-confirmed');
             if (isPack && choice.plan.needs_confirmation && !(confirmed && confirmed.checked)) {
                 fail(new Error('This pack has no server build. Tick the box to install it anyway.'));
                 return;
             }
-            if (!isPack && !version.value && provider.value !== 'custom') {
-                // A custom core brings its own jar and has no versions; every other core must have one, and an
-                // empty field means the list is still on its way (or could not be read).
-                fail(new Error('Pick a version first: the list for this core is still loading or could not be read.'));
+            if (![identifier, memory, cpus, disk, port].every(function (field) { return field.reportValidity(); })) {
                 return;
             }
-            button.disabled = true;
             var body = {
                 id: identifier.value,
-                name: name.value,
+                name: name.value.trim(),
                 memoryMb: Number(memory.value),
                 diskMb: Number(disk.value),
                 cpus: Number(cpus.value)
             };
-            if (port.value) {
+            if (!port.disabled && port.value) {
                 body.port = Number(port.value);
             }
             if (isPack) {
-                body.modpack = { source: choice.source, projectId: choice.projectId, fileId: choice.fileId };
+                body.modpack = choice.selection;
                 body.confirmed = !!(confirmed && confirmed.checked);
             } else {
                 body.provider = provider.value;
                 body.version = version.value;
             }
-            fetch(API, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': csrf() },
-                body: JSON.stringify(body)
-            }).then(function (response) {
-                return response.json().catch(function () { return {}; }).then(function (payload) {
-                    if (!response.ok) {
-                        throw new Error(detailOf(payload, 'request failed: ' + response.status));
-                    }
-                    window.location.href = '/';
-                });
-            }).catch(function (failure) {
+            saving = true;
+            updateAction();
+            create.textContent = 'Creating...';
+            try {
+                await request(API, body);
+                window.location.href = '/';
+            } catch (failure) {
+                saving = false;
+                create.textContent = 'Create Server';
+                updateAction();
                 fail(failure);
-                button.disabled = false;
-            });
-        });
+            }
+        }, true);
 
         // The catalogue is ours, not a list somebody has to keep in step by hand.
         if (!document.cookie.match(/(?:^|; )XSRF-TOKEN=/)) {
             fetch('/sanctum/csrf-cookie', { credentials: 'same-origin' }).catch(function () { });
         }
-        catalogue('/api/client/software').then(function (choices) {
-            choices.forEach(function (entry) {
-                var node = option(entry.id, entry.name);
-                node.title = entry.note || '';
-                provider.appendChild(node);
-            });
-            return fillVersions();
-        }).catch(fail);
-        provider.addEventListener('change', function () {
-            // The previous core's version is not a version of this one: clear it at once instead of leaving it
-            // in the field until the new list arrives.
-            var asked = provider.value;
-            picker.reset('Loading versions...');
-            fillVersions().catch(function (failure) {
-                if (provider.value === asked) {
-                    picker.reset('None');
-                }
-                fail(failure);
-            });
-        });
+        provider.addEventListener('change', fillVersions);
+        loadProviders();
         setMode();
         name.focus();
     }
@@ -932,8 +1074,11 @@
     function notice(kind, message) {
         var danger = kind === 'danger';
         var box = element('div', C.alert + ' ' + (danger ? C.alertDanger : C.alertWarning) + ' mt-4');
-        box.appendChild(icon(danger ? ICON_DANGER : ICON_WARNING,
-            C.alertIcon + ' ' + (danger ? C.alertIconDanger : C.alertIconWarning)));
+        var symbol = icon(danger ? ICON_DANGER : ICON_WARNING,
+            C.alertIcon + ' ' + (danger ? C.alertIconDanger : C.alertIconWarning));
+        symbol.style.flexShrink = '0';
+        box.style.overflowWrap = 'anywhere';
+        box.appendChild(symbol);
         box.appendChild(element('span', '', message));
         return box;
     }
@@ -1553,7 +1698,7 @@
      */
     function installNewServerButton() {
         var existing = document.getElementById('hydra-new-server');
-        if (window.location.pathname !== '/') {
+        if (window.location.pathname !== '/' || !admin()) {
             if (existing) {
                 existing.parentNode.removeChild(existing);
             }
@@ -1565,7 +1710,7 @@
         if (!document.getElementById('hydra-new-server-style')) {
             var style = element('style', '');
             style.id = 'hydra-new-server-style';
-            style.textContent = '.hydra-link{position:fixed;right:1rem;bottom:1rem;z-index:50;'
+            style.textContent = '.hydra-link{position:fixed;right:1rem;bottom:1rem;z-index:30;'
                     + 'background:#2563eb;color:#fff;padding:.6rem 1rem;border-radius:.35rem;border:0;'
                     + "font:600 .9rem 'IBM Plex Sans',system-ui,sans-serif;text-decoration:none;"
                     + 'cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.4)}'
@@ -1884,7 +2029,9 @@
                     return response.ok ? response.json() : null;
                 }).then(function (payload) {
                     var attributes = payload && payload.attributes;
-                    if (attributes && attributes.status !== 'installing') {
+                    // A different server finishing its install must not discard an open form.
+                    if (attributes && attributes.status !== 'installing'
+                            && !document.querySelector('[role="dialog"]') && installingOnScreen().includes(id)) {
                         stopInstallWatch();
                         installReloading = true;
                         window.location.reload();
@@ -1929,13 +2076,32 @@
             }
             var row = portBox.parentElement ? portBox.parentElement.parentElement : null;
             var actions = row ? row.lastElementChild : null;
-            if (!actions || actions.querySelector('[data-hydra-port-edit="' + port + '"]')) {
+            if (!actions) {
                 continue;
+            }
+            var previous = actions.querySelector('[data-hydra-port-edit]');
+            if (previous && previous.dataset.hydraPortEdit === port && previous.dataset.server === server) {
+                continue;
+            }
+            if (previous) {
+                previous.remove();
+            }
+            // The bundled row gives all actions 12rem. Give the extra button its own space,
+            // letting notes shrink on desktop and the actions wrap on narrow screens.
+            Object.assign(actions.style, {
+                width: 'auto', maxWidth: '100%', flexShrink: '0', flexWrap: 'wrap', rowGap: '.5rem',
+                whiteSpace: 'nowrap', marginLeft: 'auto', paddingLeft: '.75rem'
+            });
+            var notes = actions.previousElementSibling;
+            if (notes) {
+                notes.style.minWidth = '0';
             }
             var edit = element('button', C.button + ' ' + C.text + ' ' + C.small);
             edit.type = 'button';
             edit.textContent = 'Change Port';
+            edit.setAttribute('aria-label', 'Change Port ' + port);
             edit.setAttribute('data-hydra-port-edit', port);
+            edit.dataset.server = server;
             addPortButton(edit, server, port);
             actions.insertBefore(edit, actions.firstChild);
         }
@@ -1948,11 +2114,10 @@
     }
 
     function changePort(server, port) {
-        var view = dialog('Change Port');
-        view.body.appendChild(element('p', '', 'The server will listen on this port. A running server takes the'
-            + ' new number on its next restart. Only the ports the host forwards - its main port and the ones'
-            + ' declared in ownedPorts - are reachable from outside; the others are for a server behind the'
-            + ' proxy.'));
+        var view = dialog('Change Port ' + port);
+        view.pinTitle();
+        view.body.appendChild(element('p', 'mt-4', 'Restart a running server to apply a new primary port. '
+            + 'Only ports forwarded by the host are reachable from outside.'));
         var label = element('label', C.label + ' mt-6', 'Port');
         label.setAttribute('for', 'hydra-new-port');
         view.body.appendChild(label);
@@ -1965,6 +2130,7 @@
         input.autocomplete = 'off';
         view.body.appendChild(input);
         var errors = element('div');
+        errors.setAttribute('role', 'alert');
         view.body.appendChild(errors);
 
         view.addButton('Cancel', C.text, function () { view.close(); });
@@ -1973,6 +2139,10 @@
             var wanted = Number(input.value);
             if (!Number.isInteger(wanted) || wanted < 1 || wanted > 65535) {
                 errors.appendChild(notice('danger', 'The port must be a number between 1 and 65535.'));
+                return;
+            }
+            if (wanted === Number(port)) {
+                view.close();
                 return;
             }
             button.disabled = true;

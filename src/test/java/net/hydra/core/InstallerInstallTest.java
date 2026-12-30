@@ -77,6 +77,26 @@ class InstallerInstallTest {
     }
 
     @Test
+    void olderForgeRunsTheInstalledJarInsteadOfLookingForArguments(@TempDir Path root) throws Exception {
+        String jar = "forge-1.16.5-36.2.42.jar";
+        try (Core core = core(root, Path.of("my-java"), (command, directory, timeout, output) -> {
+            Files.writeString(directory.resolve("minecraft_server.1.16.5.jar"), "vanilla");
+            Files.writeString(directory.resolve(jar), "forge");
+            return 0;
+        })) {
+            Software fixture = installerSoftware(root);
+            Software legacy = new Software("forge", "Forge", "1.16.5", "36.2.42", fixture.fileName(),
+                    fixture.url(), fixture.checksum(), fixture.checksumAlgorithm(), 0L, 8, List.of(), true);
+            core.create(Instance.server("legacy", 25566));
+            core.install("legacy", legacy, line -> { });
+            Instance installed = core.instances().get(0);
+            assertEquals(LaunchMode.JAR, installed.launchMode());
+            assertEquals(jar, installed.jar());
+            assertEquals("8", installed.javaVersion());
+        }
+    }
+
+    @Test
     void theInstallerIsRunWithInstallServerAndOurJvm(@TempDir Path root) throws Exception {
         List<List<String>> commands = new CopyOnWriteArrayList<>();
         try (Core core = core(root, Path.of("my-java"), (command, directory, timeout, output) -> {

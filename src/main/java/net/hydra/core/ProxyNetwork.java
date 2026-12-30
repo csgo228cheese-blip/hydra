@@ -45,7 +45,7 @@ public final class ProxyNetwork {
             configureBungeeCord(proxyDirectory, proxy, backends);
             return;
         }
-        String secret = forwardingSecret(proxyDirectory);
+        forwardingSecret(proxyDirectory);
 
         StringBuilder servers = new StringBuilder();
         for (Instance backend : backends) {
@@ -53,11 +53,13 @@ public final class ProxyNetwork {
                     .append(backend.bind().address()).append(':').append(backend.port()).append("\"\n");
         }
 
-        String first = backends.isEmpty() ? "lobby" : backends.get(0).id().toLowerCase(Locale.ROOT);
+        // Velocity refuses to start if any fallback is missing from [servers].
+        String fallback = backends.isEmpty() ? "[]" : "[\"" + backends.get(0).id().toLowerCase(Locale.ROOT) + "\"]";
         String motd = backends.size() == 1 ? "HYDRA - 1 server" : "HYDRA - " + backends.size() + " servers";
         String config = """
                 # Written by HYDRA Core from the servers it runs. A stale copy of this file is a
                 # server nobody can reach, so it is rewritten whenever the proxy starts.
+                config-version = "2.0"
                 bind = "%s:%d"
                 motd = "%s"
                 show-max-players = 500
@@ -70,7 +72,7 @@ public final class ProxyNetwork {
 
                 [servers]
                 %s
-                try = ["%s"]
+                try = %s
 
                 [forced-hosts]
 
@@ -81,7 +83,7 @@ public final class ProxyNetwork {
                 connection-timeout = 5000
                 read-timeout = 30000
                 """.formatted(proxy.bind().address(), proxy.port(), motd, FORWARDING_SECRET,
-                servers.toString().stripTrailing(), first);
+                servers.toString().stripTrailing(), fallback);
         Files.writeString(proxyDirectory.resolve(VELOCITY_CONFIG), config, StandardCharsets.UTF_8);
     }
 

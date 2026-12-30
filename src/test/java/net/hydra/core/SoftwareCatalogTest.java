@@ -25,7 +25,7 @@ class SoftwareCatalogTest {
             {"project":{"id":"paper","name":"Paper"},"versions":[
               {"version":{"id":"1.21.5","support":{"status":"SUPPORTED"},
                 "java":{"version":{"minimum":21}}},
-               "builds":[]},
+               "builds":[271]},
               {"version":{"id":"1.21.4","support":{"status":"SUPPORTED"},
                 "java":{"version":{"minimum":21},
                         "flags":{"recommended":["-XX:+UseG1GC","-XX:+ParallelRefProcEnabled"]}}},
@@ -100,7 +100,7 @@ class SoftwareCatalogTest {
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.3/builds?channel=STABLE", "[]");
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.5/builds", PAPER_EXPERIMENTAL_BUILDS);
         answers.put("https://fill.papermc.io/v3/projects/paper/versions/1.21.4/builds", PAPER_BUILDS);
-        answers.put("https://fill.papermc.io/v3/projects/folia/versions", PAPER_VERSIONS);
+        answers.put("https://fill.papermc.io/v3/projects/folia/versions", PAPER_VERSIONS.replace("[100]", "[]"));
         answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.5/builds?channel=STABLE", "[]");
         answers.put("https://fill.papermc.io/v3/projects/folia/versions/1.21.4/builds?channel=STABLE",
                 PAPER_BUILDS);
@@ -177,6 +177,21 @@ class SoftwareCatalogTest {
                 "snapshots are not what an operator wants in the list");
         assertEquals(List.of("1.21.4", "1.21.3"), catalog().minecraftVersions("purpur"));
         assertEquals(List.of("1.21.4", "1.21.3"), catalog().minecraftVersions("fabric"));
+    }
+
+    @Test
+    void openingThePickerDoesNotDownloadEveryBuildHistory() throws Exception {
+        List<String> requests = new java.util.ArrayList<>();
+        SoftwareCatalog catalog = new SoftwareCatalog(url -> {
+            requests.add(url);
+            return answers().get(url);
+        });
+        List<String> versions = catalog.minecraftVersions(" Paper ");
+        assertEquals(1, requests.size());
+        assertEquals("1.21.4", catalog.defaultVersion("paper", versions));
+        assertEquals(3, requests.size(), "only the two latest candidates need a channel check");
+        assertEquals("1.21.4", catalog.defaultVersion("paper", catalog.minecraftVersions("paper")));
+        assertEquals(3, requests.size(), "reuse both the index and channel checks");
     }
 
     @Test

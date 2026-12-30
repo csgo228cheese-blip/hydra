@@ -185,6 +185,15 @@ class ModpacksTest {
 
         assertTrue(error.getMessage().contains("confirmed"), error.getMessage());
         assertEquals(List.of(), progress, "nothing is downloaded before the operator agrees");
+
+        try (Core core = new Core(root, new CoreConfig("127.0.0.1", 8080, 25565, 8192, List.of(), "", ""),
+                (instance, directory) -> new SubprocessRuntime(instance, directory, List::of))) {
+            Instance server = core.create(Instance.server("confirmed", 25570));
+            modpacks.install(core, server, plan, (provider, game, build) -> progress.add(provider),
+                    true, true, progress::add);
+            assertTrue(progress.contains("fabric"));
+            assertFalse(plan.serverSide(), "confirmation does not change the pack metadata");
+        }
     }
 
     @Test

@@ -54,7 +54,8 @@ class ProxyNetworkTest {
 
         String config = Files.readString(dir.resolve("velocity.toml"));
 
-        assertTrue(config.contains("try = [\"lobby\"]"), config);
+        assertTrue(config.contains("try = []"), config);
+        assertTrue(config.contains("config-version = \"2.0\""), config);
     }
 
     @Test

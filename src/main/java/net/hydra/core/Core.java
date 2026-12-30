@@ -333,21 +333,35 @@ public final class Core implements AutoCloseable {
         }
     }
 
+    /** Apply a change to the current settings, even if a download or another request took time. */
+    public synchronized Instance update(String id, java.util.function.UnaryOperator<Instance> change)
+            throws CoreException {
+        Instance updated = change.apply(requireInstance(id));
+        if (!id.equals(updated.id())) {
+            throw new IllegalArgumentException("a settings change cannot rename a server id");
+        }
+        return update(updated);
+    }
+
     private void checkPortIsFree(Instance instance) throws CoreException {
+        java.util.Set<Integer> requested = new java.util.HashSet<>();
+        requested.add(instance.port());
+        instance.allocations().forEach(extra -> requested.add(extra.port()));
+        if (requested.contains(config.listenPort())) {
+            throw new CoreException(CoreException.Kind.CONFLICT,
+                    "port " + config.listenPort() + " is where the core's own API listens");
+        }
         for (Instance existing : store.all()) {
             if (existing.id().equals(instance.id())) {
                 continue;
             }
-            boolean taken = existing.port() == instance.port()
-                    || existing.allocations().stream().anyMatch(allocation -> allocation.port() == instance.port());
-            if (taken) {
+            int taken = requested.contains(existing.port()) ? existing.port()
+                    : existing.allocations().stream().mapToInt(Instance.Allocation::port)
+                            .filter(requested::contains).findFirst().orElse(0);
+            if (taken != 0) {
                 throw new CoreException(CoreException.Kind.CONFLICT,
-                        "port " + instance.port() + " is already used by server <" + existing.id() + ">");
+                        "port " + taken + " is already used by server <" + existing.id() + ">");
             }
-        }
-        if (instance.port() == config.listenPort()) {
-            throw new CoreException(CoreException.Kind.CONFLICT,
-                    "port " + instance.port() + " is where the core's own API listens");
         }
     }
 
@@ -452,7 +466,8 @@ public final class Core implements AutoCloseable {
         if (software.installerRequired()) {
             return installWithInstaller(instance, software, progress);
         }
-        update(instance.withJar(software.fileName()).withJavaVersion(String.valueOf(software.minimumJava()))
+        update(id, current -> current.withJar(software.fileName()).withLaunch(LaunchMode.JAR, "")
+                .withJavaVersion(String.valueOf(software.minimumJava()))
                 .withSoftware(software.provider(), software.version()));
         progress.accept("Ready: " + software.describe());
         return software;
@@ -493,6 +508,21 @@ public final class Core implements AutoCloseable {
                     "the " + software.providerName() + " installer exited with code " + exit
                             + "; the server was left as it was");
         }
+        // Before 1.17 Forge wrote a runnable jar. Match this exact build so an old
+        // installation or the vanilla jar in the same directory can never win.
+        if ("forge".equals(software.provider()) && Versions.compare(software.version(), "1.17") < 0) {
+            String base = "forge-" + software.version() + "-" + software.buildId();
+            for (String jar : List.of(base + ".jar", base + "-universal.jar")) {
+                if (Files.isRegularFile(directory.resolve(jar))) {
+                    update(instance.id(), current -> current.withJar(jar).withLaunch(LaunchMode.JAR, "")
+                            .withJavaVersion(String.valueOf(software.minimumJava()))
+                            .withSoftware(software.provider(), software.version()));
+                    progress.accept("Ready: " + software.describe() + " (" + jar + ")");
+                    return software;
+                }
+            }
+            throw new CoreException(CoreException.Kind.FAILED, "The Forge installer did not produce " + base + ".jar");
+        }
         String argsFile;
         try {
             argsFile = findArgumentsFile(directory);
@@ -505,7 +535,7 @@ public final class Core implements AutoCloseable {
                     "the " + software.providerName() + " installer did not write an arguments file, so there is"
                             + " nothing to start; check the installer's output above");
         }
-        update(instance.withLaunch(LaunchMode.ARGS_FILE, argsFile)
+        update(instance.id(), current -> current.withLaunch(LaunchMode.ARGS_FILE, argsFile)
                 .withJavaVersion(String.valueOf(software.minimumJava()))
                 .withSoftware(software.provider(), software.version()));
         progress.accept("Started from " + argsFile);
@@ -561,7 +591,7 @@ public final class Core implements AutoCloseable {
             throw new CoreException(CoreException.Kind.FAILED,
                     "the loader installer wrote no arguments file, so there is nothing to start");
         }
-        update(instance.withLaunch(LaunchMode.ARGS_FILE, argsFile));
+        update(instance.id(), current -> current.withLaunch(LaunchMode.ARGS_FILE, argsFile));
         progress.accept("  started from " + argsFile);
     }
 

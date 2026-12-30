@@ -1,6 +1,6 @@
 # Server software catalogue
 
-HYDRA Core 1.2.5. How the install screen works, and what has actually been verified against the
+HYDRA Core 1.2.6. How the install screen works, and what has actually been verified against the
 live providers on **2026-12-11** and again since. Anything not verified is marked as such.
 
 ## 1. Verified sources
@@ -53,23 +53,17 @@ was installed on a JVM it cannot run on and died at start with `UnsupportedClass
 panel reported a successful install. The table survives only as the fallback for documents that name
 nothing (the very old versions) and for a Mojang that cannot be reached.
 
-### Only versions that can actually be installed are offered
+### Picking a version
 
-Paper lists a Minecraft version **the day it is released** and publishes a *stable* build for it
-days later, and it does not publish a stable build for every version at all (in December 2026,
-of 56 released versions, 26.4, 26.1.1 and 1.21.9 have none, among others). The install path takes
-the newest build whose channel is `STABLE` and refuses anything else, which is the right policy
-and used to be the wrong list: the newest entry - the one the interface selects by default - was
-regularly a version whose install refuses. What that produced was a server record, a failed
-install, and an instance with no core in it.
+The panel reads the Paper, Folia and Velocity indexes and skips entries with empty build lists.
+It checks the newest candidates for a stable build and stops at the first match. The index
+and channel checks are cached for fifteen minutes. The operator can select a newer experimental
+release. The dialog shows the build number, the required Java version and a warning for
+experimental builds.
 
-So the version list is filtered to versions that answer
-`/versions/{v}/builds?channel=STABLE` with at least one build. That is one question per version,
-asked sixteen at a time (about 0.4 s for Paper's 56 versions, measured), through a three-byte
-range request rather than the fifty kilobytes of commit messages a full answer carries, and the
-result is remembered for fifteen minutes. A version that has no stable build is not offered; if
-one is asked for by hand, the refusal says *stable*: `no stable build of paper 26.4 is published
-yet`.
+For NeoForge the picker groups published builds by Minecraft release. For example, 21.0.x
+targets Minecraft 1.21, 21.1.x targets 1.21.1 and 26.1.0.x targets 26.1. The installer prefers
+a stable build for the selected release. Minecraft 1.20.1 uses the separate Forge-compatible line.
 
 ### The vanilla jar a Paper install also fetches
 
@@ -85,28 +79,13 @@ and names it where the launcher looks for it. A first start then needs no networ
 working install into a failed one. What an operator gets instead is the reason in the console, and the same warning
 again if they start a Paper server whose cache is still empty, naming the host this container has to reach.
 
-### Which Minecraft versions are offered
+## 3. Launching the installed software
 
-A version appears once the provider has a build for it at all. Paper lists a Minecraft version the day it is
-released and cuts a stable build for it days later, and hiding the version for those days leaves an operator unable
-to install what they just asked for. A stable build is preferred where there is one: the version this core offers by
-default is the newest one that has one, and the create dialog says when the version an operator picked has only
-experimental builds, and which build an install would take.
-## 3. Why "install" is more than a download
-
-For Paper-family, Vanilla, Purpur and Fabric, installing is: download, verify, place as the
-instance's jar, record the minimum Java the provider asks for.
-
-Forge and NeoForge are different: their published artefact is an **installer**, not a server jar.
-It has to be run inside the instance directory (`java -jar installer.jar --installServer`), which
-downloads the libraries and writes an argument file. The server is then started as
-`java @libraries/net/neoforged/neoforge/<version>/unix_args.txt nogui` - an **argument file**, not
-`-jar <jar>`.
-
-So the instance model needs a second launch shape (`JAR` and `ARGS_FILE`), and the installer run
-needs to happen as a visible subprocess with its output streamed to the console. That is the real
-reason this slice is more than a download, and it is planned with its own tests rather than
-bolted on.
+For jar-based cores HYDRA downloads the jar, checks its checksum when available and records
+the filename and Java version. Forge and NeoForge use an installer in the instance folder.
+The panel streams its progress to the console. Modern releases start via the argument file
+created by the installer, such as `java @libraries/net/neoforged/neoforge/<version>/unix_args.txt nogui`.
+For Forge before 1.17, HYDRA looks for a runnable jar matching the requested Minecraft and Forge versions.
 
 ## 4. Where each launch parameter lives
 

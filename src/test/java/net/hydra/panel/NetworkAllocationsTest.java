@@ -354,6 +354,10 @@ class NetworkAllocationsTest {
                 "{\"port\":70000}").statusCode());
         assertEquals(422, panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
                 "{\"port\":\"abc\"}").statusCode());
+        for (String invalid : List.of("25571.5", "4294992867", "null", "[]")) {
+            assertEquals(422, panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
+                    "{\"port\":" + invalid + "}").statusCode());
+        }
         HttpResponse<String> panelPort = panel.put("/api/client/servers/redstone/network/allocations/" + redstone,
                 "{\"port\":8080}");
         assertEquals(422, panelPort.statusCode(), panelPort.body());

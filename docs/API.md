@@ -1,6 +1,6 @@
 # HYDRA Core - the client API
 
-HYDRA Core 1.2.5.
+HYDRA Core 1.2.6.
 
 The core serves **one port**. The browser interface and the API share it; what tells them apart is
 the path (`/api/…`) and the credential (`Authorization: Bearer …` instead of a cookie). There is no
@@ -76,7 +76,7 @@ The shape is Laravel's, because the panel parses it:
 | `419` | a browser session without its CSRF header (API keys never get this) |
 | `422` | the body did not make sense (validation) |
 | `429` | rate limit for this key |
-| `501` | a part of the interface the core does not implement (SFTP, port allocations) |
+| `501` | a part of the interface the core does not implement (SFTP) |
 
 ## 4. Endpoints
 
@@ -92,16 +92,30 @@ The shape is Laravel's, because the panel parses it:
 | POST | `/api/client/account/api-keys` | `{description, allowed_ips:[…]}` → the key, once (session only) |
 | POST | `/api/client/account/two-factor/disable` | turn two-factor off for this account, with a code from the authenticator or a recovery code |
 | DELETE | `/api/client/account/api-keys/{identifier}` | revoke (session only) |
-| GET | `/api/client/software` | the server cores this core can install |
-| GET | `/api/client/software/{provider}/versions` | pickable versions for one provider |
+| GET | `/api/client/software` | available software, including the fixed public `port` for proxies |
+| GET | `/api/client/software/{provider}/versions` | available versions in `data` and the suggested `default_version` |
 | GET | `/api/client/admin` | everything the administration section shows, for administrators: counters, every server with its state and limits and start-on-boot flag, databases with their engine and endpoint, accounts, invitations and recent activity |
 | GET | `/api/client/databases/engines` | the database engines this panel can create, and how far a local one's fetch has got |
 | GET | `/api/client/system/updates` | the version this core runs, the newest release on GitHub, and whether an update exists |
 | GET | `/api/client/modpacks/search?source=modrinth&q=` | modpacks a pack can be installed from |
-| GET | `/api/client/modpacks/plan?source=modrinth&projectId=&fileId=` | what installing one would bring: its loader, its Minecraft version, and what it would overwrite |
+| GET | `/api/client/modpacks/{source}/{projectId}/versions` | available releases for the selected modpack |
+| POST | `/api/client/modpacks/plan` | `{source, projectId, fileId}` returns the loader, Minecraft version and confirmation requirement |
 | GET | `/api/client/software/{provider}/versions/{version}` | the build that would be installed for one version, and whether a stable one exists yet |
 | POST | `/api/client/system/updates` | `{confirmed: true}` downloads that release, verifies it against GitHub's digest and hands the core over to it |
 | POST | `/api/client/system/update` | `{file, confirmed: true}` hands the core over to a jar already in the volume |
+
+### Creating a server
+
+Administrators can create a server with `POST /api/client/servers`. For example,
+`{"id":"survival","name":"Survival","provider":"paper","version":"1.21.4","memoryMb":2048,"cpus":2}`.
+Use `provider: "custom"` to upload a jar yourself. For a pack, replace provider and version with
+`"modpack":{"source":"modrinth","projectId":"…","fileId":"…"}` and include `"confirmed":true` only
+after accepting the preview warning.
+
+Omit `port` to pick a free port. Velocity and BungeeCord always use the public port on creation.
+The API returns `201` with the server record. Check `is_installing` and the server console for
+progress. An unknown provider, invalid identifier or invalid numeric field returns `422`.
+A duplicate identifier or occupied port returns `409`.
 
 ### One server
 

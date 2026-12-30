@@ -798,7 +798,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             Software resolved = software.resolve(provider, version, "");
             answer.addProperty("build", resolved.buildId());
             answer.addProperty("minimum_java", resolved.minimumJava());
-            answer.addProperty("stable_build", software.stableBuild(provider, version));
+            answer.addProperty("stable_build", software.stableBuild(provider, version)
+                    && !("neoforge".equals(resolved.provider()) && resolved.buildId().contains("-beta")));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             fail(response, 503, "ServiceUnavailableException", "the request was interrupted");
@@ -1023,6 +1024,9 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                     item.addProperty("id", choice.id());
                     item.addProperty("name", choice.name());
                     item.addProperty("note", choice.note());
+                    if (isProxyProvider(choice.id())) {
+                        item.addProperty("port", config.primaryPort());
+                    }
                     choices.add(item);
                 }
                 JsonObject answer = new JsonObject();
@@ -1061,10 +1065,12 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         String provider = path.substring("/api/client/software/".length(), path.length() - "/versions".length());
         try {
             JsonArray versions = new JsonArray();
-            software.minecraftVersions(provider).forEach(versions::add);
+            List<String> offered = software.minecraftVersions(provider);
+            offered.forEach(versions::add);
             JsonObject answer = new JsonObject();
             answer.addProperty("object", "list");
             answer.add("data", versions);
+            answer.addProperty("default_version", software.defaultVersion(provider, offered));
             json(response, 200, answer);
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
@@ -1100,6 +1106,15 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             return;
         }
         String id = string(body, "id", "").trim();
+        if (!net.hydra.core.InstanceStore.isValidId(id)) {
+            fail(response, 422, "ValidationException",
+                    "Use 1 to 36 lowercase letters, digits, underscores or hyphens. Start with a letter or digit.");
+            return;
+        }
+        if (installs.isShutdown()) {
+            fail(response, 503, "ServiceUnavailableException", "The panel is shutting down.");
+            return;
+        }
         // A modpack is a whole server described by somebody else: its loader and its Minecraft version come
         // from the pack, not from what the operator picked, because the pack is what decides whether it runs.
         JsonObject pack = body.has("modpack") && body.get("modpack").isJsonObject()
@@ -1115,8 +1130,11 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 return;
             }
             try {
-                packPlan = modpacks.plan(packSource.orElseThrow(), packProject,
-                        string(pack, "fileId", string(pack, "file_id", "")));
+                String file = string(pack, "fileId", string(pack, "file_id", ""));
+                packPlan = reuse(plannedPacks.get(cacheKey("", packSource.orElseThrow(), packProject, file)));
+                if (packPlan == null) {
+                    packPlan = modpacks.plan(packSource.orElseThrow(), packProject, file);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 fail(response, 503, "ServiceUnavailableException", "the request was interrupted");
@@ -1131,7 +1149,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                         + " Send the same request with \"confirmed\": true to install it anyway.");
                 return;
             }
-            if (packPlan.loader().isEmpty()) {
+            if (packPlan.loader().isEmpty() && !"curseforge-files".equals(packPlan.format())) {
                 fail(response, 422, "InvalidRequestException", "this pack does not say which loader it needs");
                 return;
             }
@@ -1139,12 +1157,18 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         String provider = packPlan == null ? string(body, "provider", "paper") : packPlan.loader();
         String version = packPlan == null ? string(body, "version", "") : packPlan.minecraft();
         String build = packPlan == null ? string(body, "build", "") : packPlan.loaderVersion();
-        int memoryMb = integer(body, "memoryMb", 2048);
-        int diskMb = integer(body, "diskMb", 0);
-        int cpus = integer(body, "cpus", 1);
-        int port = integer(body, "port", nextFreePort());
         String cleanProvider = provider.trim().toLowerCase(java.util.Locale.ROOT);
-        boolean isProxy = List.of("velocity", "bungeecord").contains(cleanProvider);
+        boolean bundled = packPlan != null && "curseforge-files".equals(packPlan.format());
+        if (!bundled && !SoftwareCatalog.knows(cleanProvider)) {
+            fail(response, 422, "ValidationException", "Unknown server software <" + provider + ">.");
+            return;
+        }
+        if (!bundled && "neoforge".equals(cleanProvider) && version.isBlank()) {
+            fail(response, 422, "ValidationException", "Choose a Minecraft version for NeoForge.");
+            return;
+        }
+        boolean isProxy = isProxyProvider(cleanProvider);
+        int port = config.primaryPort();
         if (isProxy) {
             if (core.instances().stream().anyMatch(instance -> instance.role() == Instance.Role.PROXY)) {
                 fail(response, 409, "ConflictHttpException",
@@ -1166,15 +1190,21 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                     return;
                 }
             }
-            port = publicPort;
         }
         try {
+            if (!isProxy && body.has("port")) {
+                port = requiredInteger(body, "port");
+            }
+            int cpus = body.has("cpus") ? requiredInteger(body, "cpus") : 1;
+            if (cpus > MAX_CPUS) {
+                throw new IllegalArgumentException("CPU cores must be between 1 and " + MAX_CPUS + ".");
+            }
             Instance instance = (isProxy
                     ? Instance.proxy(id, port)
                     : Instance.server(id, port))
                     .withName(string(body, "name", id))
-                    .withMemoryMb(memoryMb)
-                .withDiskMb(diskMb)
+                    .withMemoryMb(body.has("memoryMb") ? requiredInteger(body, "memoryMb") : 2048)
+                    .withDiskMb(body.has("diskMb") ? requiredInteger(body, "diskMb") : 0)
                     .withCpus(cpus);
             if (packPlan != null) {
                 // A pack names the Minecraft version, and that is what decides the Java it needs: picking the
@@ -1184,32 +1214,34 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                     instance = instance.withJavaVersion(java);
                 }
             }
-            core.create(instance);
-            if (installs.isShutdown()) {
-                fail(response, 503, "ServiceUnavailableException",
-                        "The panel is shutting down; the server was created but nothing was installed.");
-                return;
+            if (packPlan == null && !"custom".equals(cleanProvider) && !version.isBlank()) {
+                // Preserve the target so Reinstall can retry even when the first download failed.
+                instance = instance.withSoftware(cleanProvider, version.trim());
             }
-            // Marked before the answer is written, so the interface sees a server that is installing
-            // rather than one that is mysteriously offline.
-            installing.put(id, "queued");
+            synchronized (core) {
+                if (!isProxy && !body.has("port")) {
+                    instance = instance.withPort(nextFreePort());
+                }
+                core.create(instance);
+            }
+            if (!"custom".equals(cleanProvider)) {
+                installing.put(id, "queued");
+            }
             activity.record("server:create", "Created the server \"" + instance.name() + "\"", actorOf(who, request),
                     id, Map.of("software", provider, "version", version));
-            json(response, 201, serverObject(core.instances().stream()
-                    .filter(candidate -> candidate.id().equals(id)).findFirst().orElseThrow(), request));
+            JsonObject created = serverObject(instance, request);
             if (packPlan != null) {
                 prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
                 plannedPacks.put(cacheKey(id, packPlan.source(), packPlan.projectId(), packPlan.versionId()),
                         new Planned(packPlan, System.currentTimeMillis()));
-                installModpackInBackground(instance, packPlan, true, who, request);
+                installModpackInBackground(instance, packPlan, true, packConfirmed, who, request);
             } else if ("custom".equals(cleanProvider)) {
-                installing.remove(id);
                 appendToConsole(id, "This server has no core yet. Upload your jar in Files, then name it in"
                         + " Startup -> JAR file, and start the server.");
-                return;
             } else {
-                installInBackground(id, provider, version, build, who, request);
+                installInBackground(id, cleanProvider, version, build, who, request);
             }
+            json(response, 201, created);
         } catch (net.hydra.core.CoreException e) {
             fail(response, e);
         } catch (IllegalArgumentException e) {
@@ -1232,18 +1264,25 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         }
     }
 
-    /** Picks the first free port inside the container for a new server. */
-    private int nextFreePort() {
-        int port = config.primaryPort() + 1;
-        while (port < config.primaryPort() + 200) {
-            int candidate = port;
-            if (core.instances().stream().noneMatch(instance -> instance.port() == candidate)
-                    && candidate != config.listenPort()) {
+    private static boolean isProxyProvider(String provider) {
+        return "velocity".equals(provider) || "bungeecord".equals(provider);
+    }
+
+    /** Auto-assignment and Network share the same reservations. Wrap at the last TCP port. */
+    private int nextFreePort() throws CoreException {
+        Set<Integer> taken = reservedPorts();
+        int first = Math.max(1024, config.primaryPort() + 1);
+        for (int candidate = first; candidate <= 65535; candidate++) {
+            if (!taken.contains(candidate)) {
                 return candidate;
             }
-            port++;
         }
-        return config.primaryPort() + 200;
+        for (int candidate = 1024; candidate < first; candidate++) {
+            if (!taken.contains(candidate)) {
+                return candidate;
+            }
+        }
+        throw new CoreException(CoreException.Kind.CONFLICT, "No free server port is available.");
     }
 
     // ------------------------------------------------------------------ modpacks
@@ -1310,10 +1349,11 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             return;
         }
         try {
-            Modpacks.Plan plan = modpacks.plan(source.orElseThrow(), projectId,
-                    string(body, "fileId", string(body, "file_id", "")));
+            String fileId = string(body, "fileId", string(body, "file_id", ""));
+            Modpacks.Plan plan = modpacks.plan(source.orElseThrow(), projectId, fileId);
             prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
-            plannedPacks.put(cacheKey("", plan.source(), plan.projectId(), plan.versionId()),
+            // CurseForge may substitute a server archive with a different id than the selected file.
+            plannedPacks.put(cacheKey("", plan.source(), projectId, fileId),
                     new Planned(plan, System.currentTimeMillis()));
             json(response, 200, modpackPlan(plan));
         } catch (InterruptedException e) {
@@ -1682,7 +1722,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         String key = cacheKey(instance.id(), source.orElseThrow(), projectId, fileId);
         try {
             Modpacks.Plan plan = reuse(plannedPacks.get(key));
-            if (plan == null || !java.nio.file.Files.isRegularFile(plan.archive())) {
+            if (plan == null) {
                 plan = modpacks.plan(source.orElseThrow(), projectId, fileId);
                 prunePlans(plannedPacks, Planned::atMillis, System.currentTimeMillis());
                 plannedPacks.put(key, new Planned(plan, System.currentTimeMillis()));
@@ -1708,7 +1748,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 fail(response, 503, "ServiceUnavailableException", "The panel is shutting down.");
                 return;
             }
-            installModpackInBackground(instance, plan, false, who, request);
+            installModpackInBackground(instance, plan, false, confirmed, who, request);
             JsonObject answer = new JsonObject();
             answer.addProperty("object", "modpack_install");
             answer.addProperty("status", "installing " + plan.projectName() + " " + plan.versionName());
@@ -1727,14 +1767,15 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
 
     /** A plan read less than half an hour ago, reused so a preview is not paid for twice. */
     private static Modpacks.Plan reuse(Planned planned) {
-        if (planned == null || System.currentTimeMillis() - planned.atMillis() > 30 * 60 * 1000L) {
+        if (planned == null || System.currentTimeMillis() - planned.atMillis() > PLAN_LIFETIME.toMillis()) {
             return null;
         }
-        return planned.plan();
+        Modpacks.Plan plan = planned.plan();
+        return plan.archive() == null || java.nio.file.Files.isRegularFile(plan.archive()) ? plan : null;
     }
 
     /** The loader, then the pack's own files: long, so it runs where the other installs run. */
-    private void installModpackInBackground(Instance instance, Modpacks.Plan plan, boolean freshServer,
+    private void installModpackInBackground(Instance instance, Modpacks.Plan plan, boolean freshServer, boolean confirmed,
                                             PanelTokens.Session who, HttpServletRequest request) {
         String id = instance.id();
         installing.put(id, "modpack " + plan.projectName());
@@ -1750,7 +1791,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                         Software resolved = software.resolve(provider, minecraft, loaderVersion);
                         progress.accept("Installing " + resolved.describe());
                         core.install(id, resolved, progress);
-                    }, freshServer, progress);
+                    }, freshServer, confirmed, progress);
                     activity.record("server:modpack.install",
                             "Installed the modpack " + plan.projectName() + " " + plan.versionName(), actor, id,
                             Map.of("source", plan.source().name(), "project", plan.projectId(),
@@ -2105,7 +2146,8 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
     private static Instance applyVariable(Instance instance, String key, String value) throws IOException {
         try {
             return switch (key) {
-                case "SERVER_JARFILE" -> instance.withJar(value);
+                case "SERVER_JARFILE" -> value.equals(instance.jar()) ? instance
+                        : instance.withJar(value).withLaunch(net.hydra.core.LaunchMode.JAR, "");
                 case "SERVER_JAVA" -> {
                     // The version is checked where it is typed: substituting another one at start time would
                     // mean a server running on a Java nobody chose, and the panel saying otherwise.
@@ -2932,6 +2974,18 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /** Never silently truncate a port or a resource limit, or replace a malformed entry with a default. */
+    private static int requiredInteger(JsonObject body, String field) {
+        if (body.has(field) && body.get(field).isJsonPrimitive()) {
+            try {
+                return Integer.parseInt(body.get(field).getAsString().trim());
+            } catch (NumberFormatException ignored) {
+                // Use the same validation error for overflow and non-numeric values.
+            }
+        }
+        throw new IllegalArgumentException(field + " must be a whole number.");
     }
 
     private static int integer(JsonObject body, String field, int fallback) {
@@ -4276,10 +4330,12 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
      * on: an install that is still running is not a missing jar, and one that failed is a reinstall.
      */
     private boolean refuseStartWithoutCore(HttpServletResponse response, Instance instance) throws IOException {
-        if (instance.jar() == null || instance.jar().isEmpty()) {
+        // Forge and NeoForge launch via @args. Core.start checks that file instead of a server jar.
+        if (instance.launchMode() == net.hydra.core.LaunchMode.ARGS_FILE) {
             return false;
         }
-        if (java.nio.file.Files.isRegularFile(core.instanceDirectory(instance).resolve(instance.jar()))) {
+        if (instance.jar() == null || instance.jar().isEmpty()
+                || java.nio.file.Files.isRegularFile(core.instanceDirectory(instance).resolve(instance.jar()))) {
             return false;
         }
         String software = instance.software().isEmpty() ? ""
@@ -4726,7 +4782,12 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
      * panel's own port and the container's main port are never handed to a server either.
      */
     private List<Integer> freeContainerPorts() {
-        java.util.Set<Integer> taken = new java.util.HashSet<>();
+        Set<Integer> taken = reservedPorts();
+        return config.ownedPorts().stream().filter(port -> !taken.contains(port)).toList();
+    }
+
+    private Set<Integer> reservedPorts() {
+        Set<Integer> taken = new java.util.HashSet<>();
         taken.add(config.listenPort());
         taken.add(config.primaryPort());
         for (Instance one : core.instances()) {
@@ -4735,7 +4796,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 taken.add(allocation.port());
             }
         }
-        return config.ownedPorts().stream().filter(port -> !taken.contains(port)).toList();
+        return taken;
     }
 
     /** The note on one of this server's ports, read back from what was just stored. */
@@ -4841,7 +4902,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             return;
         }
         int port = free.get(0);
-        Instance updated = core.update(instance.withAllocation(port, ""));
+        Instance updated = core.update(instance.id(), current -> current.withAllocation(port, ""));
         activity.record("server:allocation.create", "Assigned port " + port + " to " + updated.name(),
                 actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
         json(response, 200, allocationItem(updated, port, "", false, request));
@@ -4856,7 +4917,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             fail(response, 422, "ValidationException", "The notes may not be longer than 255 characters.");
             return;
         }
-        Instance updated = core.update(instance.withAllocationNotes(port, notes));
+        Instance updated = core.update(instance.id(), current -> current.withAllocationNotes(port, notes));
         activity.record("server:allocation.notes", "Changed the note on port " + port + " of " + updated.name(),
                 actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
         json(response, 200, allocationItem(updated, port, notesOf(updated, port), port == updated.port(), request));
@@ -4875,7 +4936,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
     private void changeAllocationPort(HttpServletResponse response, Instance instance, PanelTokens.Session who,
                                       HttpServletRequest request, int port) throws IOException, CoreException {
         JsonObject body = body(request);
-        int newPort = integer(body, "port", -1);
+        int newPort = requiredInteger(body, "port");
         if (newPort < 1 || newPort > 65535) {
             fail(response, 422, "ValidationException", "The port must be a number between 1 and 65535.");
             return;
@@ -4901,17 +4962,13 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
                 return;
             }
         }
-        boolean own = newPort == instance.port()
-                || instance.allocations().stream().anyMatch(allocation -> allocation.port() == newPort);
-        if (own) {
-            fail(response, 422, "ValidationException", "Port " + newPort + " already belongs to this server.");
-            return;
-        }
-        String notes = notesOf(instance, port);
-        Instance moved = primary
-                ? instance.withPort(newPort)
-                : instance.withoutAllocation(port).withAllocation(newPort, notes);
-        Instance updated = core.update(moved);
+        Instance updated = core.update(instance.id(), current -> {
+            if (hasAllocation(current, newPort)) {
+                throw new IllegalArgumentException("Port " + newPort + " already belongs to this server.");
+            }
+            return current.port() == port ? current.withPort(newPort)
+                    : current.withoutAllocation(port).withAllocation(newPort, notesOf(current, port));
+        });
         activity.record("server:allocation.move", "Moved port " + port + " of " + updated.name() + " to " + newPort,
                 actorOf(who, request), updated.id(),
                 Map.of("allocation", String.valueOf(port), "port", String.valueOf(newPort)));
@@ -4931,7 +4988,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             json(response, 200, allocationItem(instance, port, instance.portNotes(), true, request));
             return;
         }
-        Instance updated = core.update(instance.withPrimaryAllocation(port));
+        Instance updated = core.update(instance.id(), current -> current.withPrimaryAllocation(port));
         activity.record("server:allocation.primary", "Made port " + port + " the primary port of " + updated.name(),
                 actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
         json(response, 200, allocationItem(updated, port, notesOf(updated, port), true, request));
@@ -4944,7 +5001,7 @@ public final class PanelServlet extends HttpServlet implements AutoCloseable {
             fail(response, 400, "DisplayException", "You cannot delete the primary allocation for this server.");
             return;
         }
-        Instance updated = core.update(instance.withoutAllocation(port));
+        Instance updated = core.update(instance.id(), current -> current.withoutAllocation(port));
         activity.record("server:allocation.delete", "Released port " + port + " from " + updated.name(),
                 actorOf(who, request), updated.id(), Map.of("allocation", String.valueOf(port)));
         noContent(response);

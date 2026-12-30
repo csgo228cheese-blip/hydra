@@ -13,15 +13,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 /**
  * Where server cores come from.
@@ -114,13 +109,8 @@ public final class SoftwareCatalog {
      */
     private static final Duration VERSIONS_TTL = Duration.ofMinutes(15);
 
-    /** Which versions have a stable build, remembered while the version list is fresh. */
-    private final Map<String, Boolean> stableBuilds = new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** How many "what does this version have" questions are asked at the same time. */
-    private static final int PROBES_AT_ONCE = 16;
-
-    private record CachedVersions(List<String> versions, long expiresAtMillis) {
+    private record CachedVersions(JsonObject document, List<String> versions,
+                                  Map<String, Boolean> stability, long expiresAtMillis) {
         boolean fresh(long now) {
             return now < expiresAtMillis;
         }
@@ -160,10 +150,10 @@ public final class SoftwareCatalog {
                         .build();
                 HttpResponse<InputStream> response =
                         client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                if (response.statusCode() / 100 != 2) {
-                    throw new IOException("the provider answered " + response.statusCode() + " for " + url);
-                }
                 try (InputStream body = response.body()) {
+                    if (response.statusCode() / 100 != 2) {
+                        throw new IOException("the provider answered " + response.statusCode() + " for " + url);
+                    }
                     // "[]" is the empty answer and everything else starts with a "[" and a build.
                     return !new String(body.readNBytes(3), StandardCharsets.UTF_8).trim().startsWith("[]");
                 }
@@ -188,7 +178,8 @@ public final class SoftwareCatalog {
 
     /** The Minecraft versions a provider can serve, newest first. */
     public List<String> minecraftVersions(String provider) throws IOException, InterruptedException {
-        return switch (requireKnown(provider)) {
+        String clean = requireKnown(provider);
+        return switch (clean) {
             case "vanilla" -> vanillaVersions();
             case "fabric" -> fabricVersions();
             case "purpur" -> purpurVersions();
@@ -196,7 +187,7 @@ public final class SoftwareCatalog {
             case "neoforge" -> neoforgeVersions();
             case "bungeecord" -> List.of("latest");
             case "custom" -> List.of();
-            default -> paperVersions(provider);
+            default -> paperIndex(clean).versions();
         };
     }
 
@@ -233,110 +224,66 @@ public final class SoftwareCatalog {
 
     // ------------------------------------------------------------------ Paper family
 
-    private JsonObject paperVersionsDocument(String project) throws IOException, InterruptedException {
-        return json(PAPER_API + "/projects/" + project + "/versions").getAsJsonObject();
-    }
-
-    private List<String> paperVersions(String project) throws IOException, InterruptedException {
+    /** The project index already lists the build numbers. Fetch build details only for selected versions. */
+    private CachedVersions paperIndex(String project) throws IOException, InterruptedException {
         CachedVersions cached = versions.get(project);
         if (cached != null && cached.fresh(System.currentTimeMillis())) {
-            return cached.versions();
+            return cached;
         }
+        JsonObject document = json(PAPER_API + "/projects/" + project + "/versions").getAsJsonObject();
         List<String> listed = new ArrayList<>();
-        JsonObject document = paperVersionsDocument(project);
         for (JsonElement group : document.getAsJsonArray("versions")) {
-            JsonObject version = group.getAsJsonObject().getAsJsonObject("version");
-            listed.add(version.get("id").getAsString());
+            JsonObject entry = group.getAsJsonObject();
+            if (entry.has("builds") && entry.getAsJsonArray("builds").isEmpty()) {
+                continue;
+            }
+            listed.add(entry.getAsJsonObject("version").get("id").getAsString());
         }
-        List<String> usable = installable(project, stableOnly(listed));
-        versions.put(project, new CachedVersions(usable, System.currentTimeMillis() + VERSIONS_TTL.toMillis()));
-        return usable;
+        CachedVersions result = new CachedVersions(document, List.copyOf(stableOnly(listed)),
+                new ConcurrentHashMap<>(), System.currentTimeMillis() + VERSIONS_TTL.toMillis());
+        versions.put(project, result);
+        return result;
     }
 
-    /**
-     * Whether this provider publishes a stable build for that Minecraft version yet.
-     *
-     * <p>Paper lists a version the day it is released and cuts a stable build days later; an operator can install
-     * the version either way, but they should be told which of the two they are getting.
-     */
-    public boolean stableBuild(String provider, String version) throws IOException, InterruptedException {
-        String clean = provider == null ? "" : provider.trim().toLowerCase(java.util.Locale.ROOT);
-        if (!PAPER_PROJECTS.containsKey(clean) || version == null || version.isBlank()) {
-            return true;
+    /** Only the newest candidates need a channel check. An unavailable channel endpoint leaves the list usable. */
+    public String defaultVersion(String provider, List<String> offered) throws InterruptedException {
+        if (offered.isEmpty()) {
+            return "";
         }
-        Boolean remembered = stableBuilds.get(clean + ":" + version);
-        if (remembered != null) {
-            return remembered;
-        }
-        return fetcher.hasAny(PAPER_API + "/projects/" + clean + "/versions/" + version + "/builds?channel=STABLE");
-    }
-
-    /**
-     * The versions of a Paper-family project that can actually be installed.
-     *
-     * <p>A version is offered once it has a build at all. Paper lists a Minecraft version the day it is released
-     * and cuts a stable build days later, and refusing it for those days leaves an operator unable to install the
-     * version they just asked for. One request per version answers both questions that matter: whether there is
-     * anything to install, and whether what there is, is stable. The second is remembered, so the version this core
-     * offers by default is the newest one that has a stable build.
-     */
-    private List<String> installable(String project, List<String> candidates) throws IOException, InterruptedException {
-        if (candidates.isEmpty()) {
-            return candidates;
-        }
-        List<String> usable = new ArrayList<>();
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(PROBES_AT_ONCE, candidates.size()));
-        try {
-            Map<String, Future<Boolean>> probes = new LinkedHashMap<>();
-            for (String version : candidates) {
-                probes.put(version, pool.submit(() -> {
-                    JsonArray builds = json(PAPER_API + "/projects/" + project + "/versions/" + version + "/builds")
-                            .getAsJsonArray();
-                    boolean stable = false;
-                    for (JsonElement build : builds) {
-                        if (build.isJsonObject() && build.getAsJsonObject().has("channel")
-                                && "STABLE".equals(build.getAsJsonObject().get("channel").getAsString())) {
-                            stable = true;
-                            break;
-                        }
+        String project = provider.trim().toLowerCase(java.util.Locale.ROOT);
+        if (PAPER_PROJECTS.containsKey(project)) {
+            for (String candidate : offered) {
+                try {
+                    if (stableBuild(project, candidate)) {
+                        return candidate;
                     }
-                    stableBuilds.put(project + ":" + version, stable);
-                    return !builds.isEmpty();
-                }));
-            }
-            for (Map.Entry<String, Future<Boolean>> probe : probes.entrySet()) {
-                if (answered(probe.getValue())) {
-                    usable.add(probe.getKey());
+                } catch (IOException unavailable) {
+                    break;
                 }
-            }
-        } finally {
-            pool.shutdownNow();
-        }
-        // Nothing usable at all means the questions could not be answered, not that Paper published nothing: an
-        // empty list would leave the operator with no core to choose, which is worse.
-        return usable.isEmpty() ? candidates : usable;
-    }
-
-    /** The newest offered version that has a stable build, or the newest of them when none has one yet. */
-    private String defaultVersion(String project, List<String> offered) {
-        for (String candidate : offered) {
-            if (Boolean.TRUE.equals(stableBuilds.get(project + ":" + candidate))) {
-                return candidate;
             }
         }
         return offered.get(0);
     }
 
-    private static boolean answered(Future<Boolean> probe) {
-        try {
-            return probe.get();
-        } catch (ExecutionException e) {
-            // One provider answer that did not arrive must not remove a version from the list.
-            return true;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    public boolean stableBuild(String provider, String version) throws IOException, InterruptedException {
+        String clean = provider == null ? "" : provider.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!PAPER_PROJECTS.containsKey(clean) || version == null || version.isBlank()) {
             return true;
         }
+        CachedVersions cached = versions.get(clean);
+        if (cached != null && !cached.fresh(System.currentTimeMillis())) {
+            cached = null;
+        }
+        Boolean remembered = cached == null ? null : cached.stability().get(version);
+        if (remembered != null) {
+            return remembered;
+        }
+        boolean stable = fetcher.hasAny(PAPER_API + "/projects/" + clean + "/versions/" + version
+                + "/builds?channel=STABLE");
+        if (cached != null && cached.versions().contains(version)) {
+            cached.stability().put(version, stable);
+        }
+        return stable;
     }
 
     /**
@@ -367,8 +314,9 @@ public final class SoftwareCatalog {
 
     private Software paper(String project, String version, String build)
             throws IOException, InterruptedException {
-        JsonObject root = paperVersionsDocument(project);
-        List<String> offered = paperVersions(project);
+        CachedVersions index = paperIndex(project);
+        JsonObject root = index.document();
+        List<String> offered = index.versions();
         if (offered.isEmpty()) {
             throw new IOException(project + " serves no Minecraft version at all");
         }
@@ -431,6 +379,10 @@ public final class SoftwareCatalog {
             throw new IOException("no build of " + project + " " + cleanVersion
                 + (build == null || build.isBlank() ? " is published yet" : " has number " + build));
         }
+        if (build == null || build.isBlank()) {
+            index.stability().put(cleanVersion, chosen.has("channel")
+                    && "STABLE".equals(chosen.get("channel").getAsString()));
+        }
         JsonObject download = chosen.getAsJsonObject("downloads").getAsJsonObject("server:default");
         String checksum = download.has("checksums")
                 ? download.getAsJsonObject("checksums").get("sha256").getAsString() : "";
@@ -472,6 +424,9 @@ public final class SoftwareCatalog {
         }
         JsonObject document = json(url).getAsJsonObject();
         JsonObject server = document.getAsJsonObject("downloads").getAsJsonObject("server");
+        if (server == null) {
+            throw new IOException("Mojang publishes no server jar for " + wanted);
+        }
         return new Software("vanilla", "Vanilla", wanted, "", "server.jar", server.get("url").getAsString(),
                 server.get("sha1").getAsString(), Software.Checksum.SHA1,
                 server.has("size") ? server.get("size").getAsLong() : 0L, javaFrom(document, wanted),
@@ -595,18 +550,36 @@ public final class SoftwareCatalog {
     }
 
     private List<String> neoforgeVersions() throws IOException, InterruptedException {
-        // Betas stay out of the list an operator picks from; the newest is still chosen when nothing else
-        // exists, which is what `preferredNeoForge` below does for installs.
-        return stableOnly(Versions.newestFirst(neoforgeVersionList(NEOFORGE_API)));
+        java.util.Set<String> games = new java.util.LinkedHashSet<>();
+        for (String build : neoforgeVersionList(NEOFORGE_API)) {
+            String game = neoForgeMinecraft(build);
+            if (game != null) {
+                games.add(game);
+            }
+        }
+        try {
+            if (neoforgeVersionList(NEOFORGE_COMPAT_API).stream().anyMatch(v -> v.startsWith("1.20.1-"))) {
+                games.add("1.20.1");
+            }
+        } catch (IOException unavailable) {
+            // The separate legacy repository must not prevent picking a modern version.
+        }
+        return Versions.newestFirst(new ArrayList<>(games));
     }
 
-    /**
-     * NeoForge versions carry the Minecraft minor they belong to: 21.1.x serves 1.20.x's successor
-     * 1.21.1, 20.4.x serves 1.20.4. Only the 1.20.1 line is different - it publishes under a different
-     * coordinate, which is why 1.20.1 is looked up separately.
-     */
-    private static String neoforgePrefix(String minecraft) {
-        return minecraft.startsWith("1.") ? minecraft.substring(2) : minecraft;
+    /** 21.0.x targets 1.21, 21.1.x targets 1.21.1, and 26.1.0.x targets 26.1. */
+    private static String neoForgeMinecraft(String build) {
+        if (build.contains("+")) {
+            return null; // snapshot or prerelease coordinate
+        }
+        String[] parts = build.split("-", 2)[0].split("\\.");
+        if ((parts.length != 3 && parts.length != 4)
+                || !java.util.Arrays.stream(parts).allMatch(part -> part.matches("[0-9]+"))) {
+            return null;
+        }
+        String base = parts.length == 3 ? "1." + parts[0] : parts[0] + "." + parts[1];
+        String patch = parts[parts.length - 2];
+        return "0".equals(patch) ? base : base + "." + patch;
     }
 
     private Software neoforge(String version, String build) throws IOException, InterruptedException {
@@ -617,10 +590,9 @@ public final class SoftwareCatalog {
         if ("1.20.1".equals(minecraft)) {
             return neoforgeForOneTwentyOne(build);
         }
-        String prefix = neoforgePrefix(minecraft) + ".";
         List<String> matching = new ArrayList<>();
         for (String candidate : neoforgeVersionList(NEOFORGE_API)) {
-            if (candidate.startsWith(prefix)) {
+            if (minecraft.equals(neoForgeMinecraft(candidate))) {
                 matching.add(candidate);
             }
         }
@@ -629,6 +601,9 @@ public final class SoftwareCatalog {
                     + "; its own release line starts at 1.20.2 (1.20.1 is served by NeoForge's Forge-compatible line)");
         }
         String chosen = build == null || build.isBlank() ? preferredNeoForge(matching) : build.trim();
+        if (!matching.contains(chosen)) {
+            throw new IOException("NeoForge has no build " + chosen + " for Minecraft " + minecraft);
+        }
         String url = NEOFORGE_MAVEN + "/" + chosen + "/neoforge-" + chosen + "-installer.jar";
         Published published = publishedChecksum(url, "sha1");
         return new Software("neoforge", "NeoForge", minecraft, chosen, "neoforge-installer.jar", url,
@@ -649,6 +624,9 @@ public final class SoftwareCatalog {
         String chosen = build == null || build.isBlank()
                 ? Versions.newestFirst(matching).get(0)
                 : (build.startsWith("1.20.1-") ? build.trim() : "1.20.1-" + build.trim());
+        if (!matching.contains(chosen)) {
+            throw new IOException("NeoForge has no build " + chosen + " for Minecraft 1.20.1");
+        }
         String url = NEOFORGE_COMPAT_MAVEN + "/" + chosen + "/forge-" + chosen + "-installer.jar";
         Published published = publishedChecksum(url, "sha1");
         return new Software("neoforge", "NeoForge (1.20.1 line)", "1.20.1", chosen, "neoforge-installer.jar", url,
@@ -754,6 +732,9 @@ public final class SoftwareCatalog {
      * not run on.
      */
     private static int minimumJavaFor(String minecraft) {
+        if (Versions.compare(minecraft, "26.1") >= 0) {
+            return 25;
+        }
         if (Versions.compare(minecraft, "1.20.5") >= 0) {
             return 21;
         }

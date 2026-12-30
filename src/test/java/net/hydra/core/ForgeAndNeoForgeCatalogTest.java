@@ -98,6 +98,19 @@ class ForgeAndNeoForgeCatalogTest {
     }
 
     @Test
+    void neoForgeListsGamesAndResolvesOnlyBuildsForThatExactGame() throws Exception {
+        SoftwareCatalog catalog = catalog(Map.of(NEOFORGE_VERSIONS, """
+                {"versions":["21.1.72","21.1.80-beta","21.0.2","26.1.0.3-beta","26.1.2.6","26.1.2.11",
+                             "0.25w14craftmine.3-beta","26.4.0.0-alpha.1+snapshot-1"]}
+                """, NEOFORGE_COMPAT_VERSIONS, "{\"versions\":[\"1.20.1-47.1.106\"]}"));
+        assertEquals(List.of("26.1.2", "26.1", "1.21.1", "1.21", "1.20.1"), catalog.minecraftVersions("neoforge"));
+        assertEquals("21.0.2", catalog.resolve("neoforge", "1.21", "").buildId());
+        assertEquals("26.1.0.3-beta", catalog.resolve("neoforge", "26.1", "").buildId());
+        assertEquals("26.1.2.11", catalog.resolve("neoforge", "26.1.2", "").buildId());
+        assertThrows(IOException.class, () -> catalog.resolve("neoforge", "1.21", "21.1.72"));
+    }
+
+    @Test
     void neoforgePicksAStableBuildThatBelongsToTheMinecraftVersion() throws Exception {
         Map<String, String> answers = new LinkedHashMap<>();
         answers.put(NEOFORGE_VERSIONS, "{\"versions\":[\"20.4.237\",\"21.1.72\",\"21.1.80-beta\"]}");

@@ -542,7 +542,12 @@ public final class Modpacks {
      */
     public void install(Core core, Instance instance, Plan plan, LoaderInstaller loader,
                         boolean replaceExistingFiles, Consumer<String> progress) throws CoreException {
-        if (plan.needsConfirmation()) {
+        install(core, instance, plan, loader, replaceExistingFiles, false, progress);
+    }
+
+    public void install(Core core, Instance instance, Plan plan, LoaderInstaller loader,
+                        boolean replaceExistingFiles, boolean confirmed, Consumer<String> progress) throws CoreException {
+        if (plan.needsConfirmation() && !confirmed) {
             throw new CoreException(CoreException.Kind.CONFLICT,
                     "this pack has no server side, and installing it needs to be confirmed: " + plan.note());
         }
@@ -761,13 +766,13 @@ public final class Modpacks {
             throws IOException, CoreException {
         String argsFile = Adoption.findArgumentsFile(directory);
         if (argsFile != null) {
-            core.update(instance.withLaunch(LaunchMode.ARGS_FILE, argsFile));
+            core.update(instance.id(), current -> current.withLaunch(LaunchMode.ARGS_FILE, argsFile));
             progress.accept("  started from " + argsFile);
             return;
         }
         String jar = Adoption.pickJar(directory, false);
         if (jar != null) {
-            core.update(instance.withJar(jar));
+            core.update(instance.id(), current -> current.withJar(jar).withLaunch(LaunchMode.JAR, ""));
             progress.accept("  started from " + jar);
             return;
         }
